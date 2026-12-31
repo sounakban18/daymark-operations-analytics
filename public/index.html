@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>%WEB_TITLE%</title>
+    <!-- iPhones and iPads only offer push to a site added to the Home Screen, which needs these. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <style id="expo-reset">
+      html,
+      body {
+        height: 100%;
+      }
+      html {
+        background: #f2f2f7;
+      }
+      @media (prefers-color-scheme: dark) {
+        html {
+          background: #000000;
+        }
+      }
+      body {
+        overflow: hidden;
+        background: transparent;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+      /* Theme switches + hover: short COLOR transitions only (no opacity/transform:
+         those would promote every element to its own compositor layer). Token: motion.easing. */
+      #root div,
+      #root span,
+      #root input,
+      #root textarea {
+        transition-property: background-color, border-color, color;
+        transition-duration: 160ms;
+        transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+      }
+      /* Pressables also ease their press scale (compositor-only properties, few elements). */
+      #root [role='button'],
+      #root [role='tab'],
+      #root [role='link'],
+      #root [role='switch'],
+      #root [role='checkbox'],
+      #root [role='radio'] {
+        transition-property: background-color, border-color, color, transform, opacity;
+        /* Phones: a long press on a control shouldn't select its label or open the callout menu. */
+        -webkit-user-select: none;
+        user-select: none;
+        -webkit-touch-callout: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+    </style>
+    <script src="/theme-init.js"></script>
+  </head>
+
+  <body>
+    <noscript>You need to enable JavaScript to run Daymark.</noscript>
+    <div id="root"></div>
+  </body>
+</html>
