@@ -189,7 +189,7 @@ The function verifies WebAuthn unlocks (Windows Hello, Touch ID, Android screen 
 
 Vercel serves the built web app as static files. Everything else stays on Supabase: database, sign-in, files, realtime, scheduled jobs and Edge Functions. The iPhone and Android apps are built separately with EAS when you're ready.
 
-The settings are in `vercel.json`: install `npm ci`, build `expo export -p web`, output `dist`, deep-link rewrite, security headers and long caching for hashed files.
+`vercel.json` runs `npm ci`, checks the production client configuration and runs `npm run build:web`. It serves `dist` with a deep-link rewrite, security headers and long caching for hashed files.
 
 **GitHub**
 
@@ -207,7 +207,9 @@ The settings are in `vercel.json`: install `npm ci`, build `expo export -p web`,
    These are compiled into the build, so changing one needs a redeploy. Never add the service-role or secret key, or the database password, to Vercel.
 4. Deploy, and note the address Vercel gives you.
 
-Preview deployments get no values, so they build but only show a configuration notice and can't reach real data. If a production deployment shows that notice too, the variables are missing.
+Keep Vercel system variables enabled so the build can identify Production via `VERCEL_ENV`. The production check stops the build if either public value is missing or rejected by the client validator. It does not test connectivity. Previews without values can still build and show the setup notice.
+
+**If a deployed site shows “Daymark needs to be configured”**, check the two names above and their Production scope. Local `.env` files are excluded from Git. Save the settings and redeploy the latest production commit without reusing the build cache. Open `/sign-in` in a fresh tab to verify. Previously built deployments keep their original settings.
 
 **Supabase, once you know the address** (see sections 5 and 8)
 

@@ -1,6 +1,6 @@
 {
   "installCommand": "npm ci",
-  "buildCommand": "expo export -p web",
+  "buildCommand": "node --experimental-strip-types scripts/check-vercel-env.mjs && npm run build:web",
   "outputDirectory": "dist",
   "devCommand": "expo",
   "framework": null,
