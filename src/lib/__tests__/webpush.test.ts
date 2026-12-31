@@ -1,6 +1,6 @@
 import { webcrypto } from 'node:crypto';
 
-import { encryptPayload, sendWebPush, vapidAuthorization } from '../../../supabase/functions/send-push/webpush';
+import { encryptPayload, newSigningKeys, sendWebPush, vapidAuthorization } from '../../../supabase/functions/send-push/webpush';
 
 // The sender runs on Supabase's runtime, which has the same Web Crypto as Node.
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -107,6 +107,14 @@ describe('vapidAuthorization', () => {
 });
 
 describe('sendWebPush', () => {
+  it('can sign a request with the automatically provisioned key pair', async () => {
+    const keys = await newSigningKeys();
+    expect(keys.publicKey).toMatch(/^B[\w-]{86}$/);
+    const header = await vapidAuthorization('https://fcm.googleapis.com/send/test', { ...keys, subject: 'https://example.test' });
+    expect(header).toContain('k=' + keys.publicKey);
+    expect(header).not.toContain(keys.privateKey);
+  });
+
   const realFetch = globalThis.fetch;
   afterEach(() => {
     globalThis.fetch = realFetch;

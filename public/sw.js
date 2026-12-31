@@ -13,12 +13,12 @@ self.addEventListener('push', (event) => {
     (async () => {
       let message = {};
       try {
-        message = event.data.json();
+        message = event.data.json() ?? {};
       } catch {
         // Show the plain alert below: something did happen.
       }
-      // Daymark is on screen, and already shows it in the app.
-      if ((await openWindows()).some((w) => w.focused)) return;
+      // Chrome requires a visible notification for each userVisibleOnly push.
+      // A focused client can also be behind Daymark's PIN screen.
       await self.registration.showNotification(message.title || 'Daymark', {
         body: message.body || 'You have a new notification',
         icon: '/icon-192.png',

@@ -50,10 +50,11 @@ describe('service worker: a push arrives', () => {
     expect(options.renotify).toBe(true);
   });
 
-  it('stays quiet while Daymark is on screen, because the app already shows it', async () => {
+  it('shows a system alert even with a focused or PIN-locked Daymark window', async () => {
     const w = worker([win(true)]);
     await w.push(payload);
-    expect(w.self.registration.showNotification).not.toHaveBeenCalled();
+    expect(w.self.registration.showNotification).toHaveBeenCalledTimes(1);
+    expect(w.self.clients.matchAll).not.toHaveBeenCalled();
   });
 
   it('still shows a plain alert if the message cannot be read', async () => {

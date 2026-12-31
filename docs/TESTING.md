@@ -25,8 +25,8 @@ DATABASE_URL=… npm run test:db   # RLS matrix against a real Postgres, rolled 
 | `src/features/backup/__tests__/archive.test.ts` | Real ZIPs: good backup, path tricks, ZIP bomb, oversize files, edited chats and files, missing items, wrong counts, newer versions |
 | `src/lib/__tests__/wording.test.ts` | Retired wording stays out of what people read |
 | `src/lib/__tests__/webpush.test.ts` | Push encryption matches the worked example in RFC 8291 and can be read back; new key every message; VAPID signature, audience and expiry; request headers |
-| `src/features/notifications/__tests__/sw.test.ts` | The real `public/sw.js`: fixed text, quiet while Daymark is focused, unreadable messages, taps never leave the app |
-| `src/features/notifications/__tests__/push.web.test.ts` | Never asks by itself, stays off after a restart, key changes, blocked and unsupported browsers, iPhone Home Screen, sign-out clean-up can't block signing out |
+| `src/features/notifications/__tests__/sw.test.ts` | The real `public/sw.js` displays alerts in the foreground and background, handles unreadable messages, and keeps taps inside Daymark |
+| `src/features/notifications/__tests__/push.web.test.ts` | Public key discovery, registration failure and retry, device tests, permission, opt-out, key changes, iPhone Home Screen and sign-out cleanup |
 | `src/features/notifications/__tests__/push-ui.test.tsx` | Preferences switch and every state, the one-time Home card, where a tapped alert leads |
 | `supabase/tests/rls.sql` | See SECURITY_MODEL.md: unauthorized access via direct SQL as `authenticated`/`anon` |
 

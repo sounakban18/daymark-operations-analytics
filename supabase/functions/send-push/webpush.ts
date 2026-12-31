@@ -20,6 +20,15 @@ function toB64(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/** A first, authenticated database wake may provision the signing pair in Vault. */
+export async function newSigningKeys(): Promise<Pick<VapidKeys, 'publicKey' | 'privateKey'>> {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const raw = await crypto.subtle.exportKey('raw', pair.publicKey);
+  const { d } = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  if (!d) throw new Error('Cannot export signing key');
+  return { publicKey: toB64(new Uint8Array(raw)), privateKey: d };
+}
+
 function join(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;
@@ -107,6 +116,7 @@ export async function vapidAuthorization(endpoint: string, vapid: VapidKeys, now
 export async function sendWebPush(endpoint: string, browser: BrowserKeys, payload: string, vapid: VapidKeys): Promise<number> {
   const res = await fetch(endpoint, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: await vapidAuthorization(endpoint, vapid),
       'Content-Encoding': 'aes128gcm',

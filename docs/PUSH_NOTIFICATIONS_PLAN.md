@@ -1,6 +1,6 @@
 # Push Notifications Plan
 
-**Status (2026-11-02):** web push is built and tested on this PC. **It is not live.** Nothing has been applied to the production database, deployed or committed. Section 5 lists what's left. The phone app is planned for later (section 9).
+**Status** — Web Push supports Android Chrome, desktop browsers and compatible Home Screen web apps. See [deployment steps](SETUP.md#10-push-notifications-edge-function). Native mobile binaries are a separate project (section 9).
 
 **Goal:** tell people when Daymark has something for them, with the app closed, without weakening any existing rule.
 
@@ -29,7 +29,7 @@
 | One switch, "Every new chat message", turns off the plain-message pushes | It's the way out for anyone finding it too much. Mentions and replies still push |
 | **No per-chat mute yet** | The plan said every-message push "also needs" this. I left it out to keep this first version small. The cost: one busy chat buzzes on every message unless the person turns that switch off. Add it if people find it too noisy: about 1 day |
 | Messages from one chat replace each other on screen, with a buzz each time | The tray doesn't fill up, but every message still alerts, as you asked |
-| A browser with Daymark focused shows no alert; other devices still get one | The app already shows it. Knowing which device someone is looking at isn't possible with current presence data |
+| Show a system notification even when Daymark has focus | The PIN screen can hide the workspace. The browser also expects visible alerts for a Web Push subscription |
 | Ask for permission only from a button: a one-time card on Home, or Preferences | Browsers require this, and people who understand why are more likely to say yes |
 | A push waits at most 1 day for a device that's off, and at most 1 hour in our queue | No stale burst later. The in-app list always has everything |
 
@@ -45,12 +45,12 @@ scheduler → notify → notifications_enqueue_push (only rows really inserted, 
                                             └─ push_wake: pg_net POST after commit, once per
                                                transaction, errors swallowed
 
-send-push Edge Function (takes no input, checks one secret header)
+send-push Edge Function (database wake secret for queued delivery)
   ├─ push_claim      checks everything again; returns browser address, keys, fixed text, link
   ├─ encrypts and sends to the browser's push service (Google, Mozilla, Apple or Microsoft)
   └─ push_settle     clears the queue; removes browsers that have gone (404 or 410)
 
-public/sw.js in the browser: shows the alert, or stays quiet if Daymark is focused.
+public/sw.js displays the alert whether the app is open or closed.
 A tap brings Daymark forward and moves inside the app, so drafts survive.
 
 pg_cron, every minute: push_sweep wakes the function if anything is waiting.
@@ -99,23 +99,17 @@ Everything is checked when the push is queued where that applies, and again just
 
 A tap on an alert opens through ids only. The target screens re-check access and show their existing neutral page if it's gone.
 
-## 5. What's left to go live
+## 5. Deployment and testing
 
-These steps touch production or need your secrets, so they're yours to approve. Exact commands are in `docs/SETUP.md`, section 10.
+Follow [setup section 10](SETUP.md#10-push-notifications-edge-function) for the migrations, sender and first wake. The web app reads the public signing key from the sender at startup. Permission alone does not enable the switch. Daymark confirms registration with the database before showing it as on.
 
-1. **Put the site on Vercel** (`docs/SETUP.md`, section 9).
-2. **Create the keys** with one command. The private key goes only to Supabase.
-3. **Apply the migration** to production, then run `npm run test:db`.
-4. **Deploy the `send-push` function** with JWT verification off.
-5. **Add the public key to Vercel** and redeploy.
-6. **Switch it on** with one line of SQL. Deleting that line's row later is the kill switch.
-7. **Run the checklist in section 6** with your second account.
+**Send test notification** requests an alert for the signed-in member’s registered endpoint. The sender verifies the token and device, applies a 30-second cooldown and sends fixed text. The test goes directly to the provider. Test a real task or chat event separately to cover the automatic queue and preferences.
 
 **Choose the final address before telling the team to turn this on.** Browser permission belongs to a web address. If Daymark moves from a `vercel.app` address to your own domain later, everyone has to turn push on again there.
 
 ## 6. Manual checklist
 
-Use a real Android phone in Chrome, a desktop browser, and your second account "Sounak Test Account". The two-account checks are yours, because an agent must not write as a teammate on the live project. An iPhone is also useful if anyone on the team has one.
+Use Chrome on an Android phone and a second test account. Repeat on other supported browsers as needed.
 
 **Turning it on**
 
@@ -133,7 +127,7 @@ Use a real Android phone in Chrome, a desktop browser, and your second account "
 - [ ] Assignment, approval request, approval decision and status change each show their fixed text
 - [ ] A task coming due within 24 hours arrives within 15 minutes; the same for overdue
 - [ ] A repeating task created by the scheduler arrives
-- [ ] With Daymark on screen: no alert, and the bell updates
+- [ ] With Daymark on screen, a system alert appears and the bell updates
 - [ ] Phone and desktop both on one account: both get it
 
 **Tapping**
@@ -173,7 +167,7 @@ Use a real Android phone in Chrome, a desktop browser, and your second account "
 | Sign-out with no network | The browser can't always tell the server. Alerts stop anyway if unsubscribing works locally; otherwise neutral alerts continue until the next sign-in or the 90-day cleanup | Neutral text |
 | First contact with the push service is slow | Turning on took 28 seconds on a brand-new Chrome profile here; it should be faster on an established one | The card closes straight away and shows an error if it fails |
 | The address changes later | Everyone must turn push on again | Choose it before rollout |
-| The private key leaks | Someone could send alerts to subscribed browsers, though only if they also hold the subscription details | Stored only in Edge Function secrets. Replace with `npm run push:keys`; browsers resubscribe on next open |
+| The private key leaks | A person with subscription details could impersonate the sender | Keep it in Vault or Edge Function secrets. Rotate it using setup section 10 |
 | Supabase project paused, or function down | Pushes older than an hour are dropped | In-app unaffected. Stuck-queue query in `docs/SETUP.md` |
 | Reminders at night | A task due at 2am alerts at 2am | Phone Focus and Do Not Disturb modes; quiet hours later if asked |
 
@@ -181,7 +175,7 @@ Use a real Android phone in Chrome, a desktop browser, and your second account "
 
 - A real Android phone or iPhone. Testing here used Chrome on Windows.
 - A person physically tapping an alert. The tap handler is tested, but a script can't bring a window forward, so that one step only happens with a real tap.
-- Supabase's hosted runtime and real `pg_net`. Locally the function ran on Deno, and a stand-in replaced Supabase's API and `pg_net`.
+- Provider acceptance alone cannot confirm that a specific phone displayed a banner.
 - Firefox, Safari and Edge. Their push addresses are accepted, but only Chrome was exercised.
 
 ## 8. What was tested (2026-11-02)

@@ -3,7 +3,7 @@ import { Check, Monitor, Moon, Sun, type LucideIcon } from 'lucide-react-native'
 import { useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { Banner, Card, PageHeader, Pressy, Screen, SectionTitle, Toggle, Txt, useToast } from '@/components/ui';
+import { Banner, Button, Card, PageHeader, Pressy, Screen, SectionTitle, Toggle, Txt, useToast } from '@/components/ui';
 import { DoNotDisturbNotice } from '@/features/availability/availability';
 import { NOTIFICATION_TYPES } from '@/features/notifications/api';
 import { usePushSwitch, type PushState } from '@/features/notifications/push';
@@ -163,6 +163,9 @@ function ColorThemePicker() {
 
 const PUSH_HINT: Record<PushState, string> = {
   unsupported: '',
+  checking: 'Checking this device…',
+  unavailable: 'Daymark could not reach its push service. Check your connection and reopen the app.',
+  failed: 'This device could not be registered. Turn on push to retry.',
   install: 'On iPhone or iPad, add Daymark to your Home Screen first (Share, then Add to Home Screen), and open it from there.',
   blocked: "Notifications are blocked for Daymark in this browser's settings. Allow them there, then come back to this page.",
   off: 'Alerts say what kind of thing happened, never the message or task itself.',
@@ -175,6 +178,7 @@ export default function Preferences() {
   const prefs = readPrefs(account.profile?.notification_prefs);
   const [error, setError] = useState<string | null>(null);
   const push = usePushSwitch();
+  const [testResult, setTestResult] = useState<string | null>(null);
   const toast = useToast();
   const savePref = (type: string, value: boolean) => {
     setError(null);
@@ -214,9 +218,9 @@ export default function Preferences() {
         <View>
           <SectionTitle title="On this device" />
           <Card>
-            {push.state === 'install' ? (
+            {push.state === 'install' || push.state === 'unavailable' ? (
               <Txt variant="bodySmall" tone="subtle">
-                {PUSH_HINT.install}
+                {PUSH_HINT[push.state]}
               </Txt>
             ) : (
               <View style={styles.toggle}>
@@ -232,11 +236,36 @@ export default function Preferences() {
                   disabled={push.pending || push.state === 'blocked'}
                   onValueChange={(v) => {
                     setError(null);
+                    setTestResult(null);
                     (v ? push.turnOn() : push.turnOff()).catch((e: unknown) => setError(errorMessage(e)));
                   }}
                 />
               </View>
             )}
+            {push.state === 'on' ? (
+              <View style={{ gap: space.sm, marginVertical: space.sm }}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label="Send test notification"
+                  loading={push.pending}
+                  onPress={() => {
+                    setTestResult(null);
+                    push
+                      .testPush()
+                      .then(() =>
+                        setTestResult('Test sent. If no banner appears, check the notification shade and Chrome’s notification settings.'),
+                      )
+                      .catch((e: unknown) => setTestResult(errorMessage(e)));
+                  }}
+                />
+                {testResult ? (
+                  <Txt variant="bodySmall" tone="subtle">
+                    {testResult}
+                  </Txt>
+                ) : null}
+              </View>
+            ) : null}
             {push.state === 'on' ? (
               <View style={styles.toggle}>
                 <View style={{ flex: 1, minWidth: 0 }}>

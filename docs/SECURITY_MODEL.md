@@ -4,7 +4,7 @@
 
 - **The client is untrusted.** Treat local storage and incoming requests as untrusted. Public configuration includes the Supabase URL, publishable or anon key and optional VAPID public key. Keep server secrets out of the app.
 - **Postgres enforces data access** through grants, row level security (RLS), triggers and server functions. The public avatar bucket and temporary file links have separate download rules described below.
-- **Trusted server code:** three Edge Functions use the service role. `invite-member` uses it only to send the Auth invite email after an RLS-checked insert made with the caller's own JWT. `app-lock` uses it for WebAuthn challenges and credentials. `send-push` uses it only to call `push_claim` and `push_settle`, and takes no input.
+- **Trusted server code.** Three Edge Functions use the service role. `invite-member` sends an Auth invite after an RLS-checked insert. `app-lock` manages WebAuthn challenges and credentials. `send-push` reads server-side signing keys, claims and settles queued deliveries, and verifies the caller and subscription for device tests.
 - **Superuser-only:** `bootstrap_platform_owner()` and direct writes to `platform_owners`.
 
 ## Roles (distinct concepts)
@@ -229,8 +229,9 @@ Optional web push delivers eligible alerts according to subscriptions, permissio
 - **Checked twice.** `notify` and the triggers decide what is queued. `push_still_allowed` checks active membership, Do not disturb, preferences, `task_row_visible_to`, chat access and read state again just before sending.
 - **Do not disturb.** Held notifications are never queued, and plain-message pushes are dropped while it's on. Turning it off sends no pushes; everything waits in the app.
 - **Closed tables.** The app can't read or write `push_subscriptions` or `push_queue` directly. `push_claim` and `push_settle` are for `service_role` only.
-- **No calling arbitrary addresses.** The sender posts to whatever address a browser registered, so `register_push_subscription` accepts only Google, Mozilla, Apple and Microsoft push services. Clients also lose `pg_net` access (`revoke` in the migration, tested).
-- **Secrets.** The VAPID private key is held only in Edge Function secrets. The function deploys with JWT verification off and is woken by `push_wake_secret`, a low-value secret in Vault, because `pg_net` keeps request headers in a table until sent. That secret protects only against early wakes: the call takes no input, so nobody can inject text or recipients. The service-role key never passes through `pg_net`.
+- **Delivery targets.** `register_push_subscription` accepts only Google, Mozilla, Apple and Microsoft push services. Delivery rejects redirects. Keep the `net` schema outside the Data API and verify the effective database grants on your project. Managed extensions can retain inherited privileges despite a migration's role-specific revokes.
+- **Secrets.** Only the sender needs the VAPID private key, kept in Vault or Edge Function secrets. GET exposes only the public key. Database wakes use a separate Vault secret, never a service-role token. The queue controls recipients and text. The wake secret also protects initial Vault provisioning.
+- **Device tests.** The sender validates the caller with Supabase Auth. Only active members can test an endpoint registered to their own account. The test uses fixed text, a 30-second per-subscription cooldown and a service-role-only lookup. It runs on explicit request, independently of automatic notification preferences.
 - **Removal.** Sign-out and Switch off remove this browser, Sign out everywhere removes all of yours, and deactivation or removal deletes them by trigger. Signing in on a shared browser moves its subscription to the new person. A push service answering 404 or 410 removes it, and anything unseen for 90 days is removed.
 
 **Known limit:** signing out with no network may leave a subscription in place, so neutral alerts can continue until the next sign-in there, the next 404 or 410, or the 90-day cleanup.

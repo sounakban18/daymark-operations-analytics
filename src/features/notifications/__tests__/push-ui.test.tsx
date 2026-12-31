@@ -14,6 +14,7 @@ const mockSwitch = {
   canAsk: false,
   turnOn: jest.fn(async () => undefined),
   turnOff: jest.fn(async () => undefined),
+  testPush: jest.fn(async () => undefined),
   dismiss: jest.fn(),
 };
 jest.mock('@/features/notifications/push', () => ({ usePushSwitch: () => mockSwitch }));
@@ -61,6 +62,22 @@ beforeEach(() => {
 });
 
 describe('Preferences', () => {
+  it('offers an actual test push on a registered device', async () => {
+    mockSwitch.state = 'on';
+    await wrap(<Preferences />);
+    await fireEvent.press(await screen.findByLabelText('Send test notification'));
+    expect(mockSwitch.testPush).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Test sent/)).toBeTruthy();
+  });
+
+  it('shows a retry hint when Chrome gave permission but registration failed', async () => {
+    mockSwitch.state = 'failed';
+    await wrap(<Preferences />);
+    expect(await screen.findByText(/could not be registered/)).toBeTruthy();
+    expect(screen.getByLabelText(SWITCH).props.value).toBe(false);
+    expect(screen.queryByLabelText('Send test notification')).toBeNull();
+  });
+
   it('no longer says push is unavailable, or mentions email', async () => {
     await wrap(<Preferences />);
     expect(await screen.findByText(/Choose what Daymark tells you about/)).toBeTruthy();

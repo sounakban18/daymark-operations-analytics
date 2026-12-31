@@ -1,18 +1,20 @@
 // Edge Function: delivers queued push notifications.
-// It takes no input. The database wakes it with a secret header (push_wake), and a
-// forged call could only make it look at the queue early. All decisions are made by
-// push_claim, which checks access, preferences and Do not disturb and returns fixed
-// text; this function only encrypts and delivers. Deploy with JWT verification off.
-// SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY are injected by the Supabase runtime;
-// VAPID_PRIVATE_KEY is set by hand. Nothing secret ships to the client.
+// The queue requires the database wake secret. GET returns only the public
+// key. POST /test independently verifies the user's Supabase access token.
+// Deploy with gateway JWT verification off for the database webhook.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-import { sendWebPush, type VapidKeys } from './webpush.ts';
+import { newSigningKeys, sendWebPush, type VapidKeys } from './webpush.ts';
 
 type Claimed = { queue_id: string; endpoint: string; p256dh: string; auth: string; body: string; url: string; tag: string };
 
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+};
 const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+  new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 
 // Projects on the new API keys get SUPABASE_SECRET_KEYS (a JSON map); older ones get SUPABASE_SERVICE_ROLE_KEY.
 function serviceKey(): string | undefined {
@@ -37,30 +39,51 @@ async function deliver(row: Claimed, vapid: VapidKeys): Promise<number> {
 }
 
 Deno.serve(async (req) => {
-  if (req.method !== 'POST') return json(405, { error: 'Method not allowed' });
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (req.method !== 'POST' && req.method !== 'GET') return json(405, { error: 'Method not allowed' });
+  const test = new URL(req.url).pathname.endsWith('/test');
+  const wake = req.headers.get('x-push-secret');
+  if (req.method === 'POST' && !test && !wake) return json(401, { error: 'Not allowed' });
 
   const url = Deno.env.get('SUPABASE_URL');
   const key = serviceKey();
-  const vapid: VapidKeys = {
+  if (!url || !key) return json(503, { error: 'Not configured' });
+  const admin = createClient(url, key, { auth: { persistSession: false } });
+  let vapid: VapidKeys | null = {
     publicKey: Deno.env.get('VAPID_PUBLIC_KEY') ?? '',
     privateKey: Deno.env.get('VAPID_PRIVATE_KEY') ?? '',
     subject: Deno.env.get('VAPID_SUBJECT') ?? '',
   };
-  if (!url || !key || !vapid.publicKey || !vapid.privateKey || !vapid.subject) {
-    console.error('send-push: missing configuration', {
-      url: !!url,
-      key: !!key,
-      publicKey: !!vapid.publicKey,
-      privateKey: !!vapid.privateKey,
-      subject: !!vapid.subject,
-    });
-    return json(500, { error: 'Not configured' });
+  if (!vapid.publicKey && !vapid.privateKey && !vapid.subject) {
+    const stored = await admin.rpc('push_vapid_keys');
+    if (stored.error) return json(503, { error: 'Push configuration unavailable' });
+    vapid = stored.data;
+    if (!vapid && req.method === 'POST' && !test && wake) {
+      const init = await admin.rpc('push_vapid_keys', { p_candidate: await newSigningKeys(), p_secret: wake });
+      if (init.error?.code === '42501') return json(401, { error: 'Not allowed' });
+      vapid = init.data;
+    }
   }
-  const admin = createClient(url, key, { auth: { persistSession: false } });
+  if (!vapid?.publicKey || !vapid.privateKey || !vapid.subject) return json(503, { error: 'Not configured' });
+  if (req.method === 'GET') return json(200, { publicKey: vapid.publicKey });
+
+  if (test) {
+    const token = req.headers.get('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+    if (!token) return json(401, { error: 'Not signed in' });
+    const { data: caller, error: authError } = await admin.auth.getUser(token);
+    if (authError || !caller.user) return json(401, { error: 'Not signed in' });
+    const endpoint = (await req.json().catch(() => null))?.endpoint;
+    if (typeof endpoint !== 'string' || !endpoint || endpoint.length > 1000) return json(400, { error: 'Invalid device' });
+    const { data, error } = await admin.rpc('push_test_subscription', { p_user: caller.user.id, p_endpoint: endpoint });
+    if (error) return json(500, { error: 'Device check failed' });
+    if (!data?.length) return json(429, { error: 'Check this device or retry in 30 seconds' });
+    const status = await deliver({ ...data[0], body: 'Your test notification arrived.', url: '/notifications', tag: 'daymark-test' }, vapid);
+    return status >= 200 && status < 300 ? json(200, { accepted: true }) : json(502, { error: 'Delivery failed' });
+  }
 
   let delivered = 0;
   for (let round = 0; round < 10; round++) {
-    const { data, error } = await admin.rpc('push_claim', { p_secret: req.headers.get('x-push-secret') ?? '', p_limit: 100 });
+    const { data, error } = await admin.rpc('push_claim', { p_secret: wake, p_limit: 100 });
     if (error) {
       if (error.code === '42501') return json(401, { error: 'Not allowed' });
       console.error('send-push: claim failed', error.code, error.message);

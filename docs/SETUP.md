@@ -78,6 +78,7 @@ Migrations live in `supabase/migrations/` and are idempotent. Apply them in file
 | `20261109000001_admin_task_oversight.sql` | The workspace owner and administrators can view every task, read-only |
 | `20261110000001_push_notifications.sql` | Web push: subscriptions, queue and wake; deadline reminders with the app closed. See section 10 to enable delivery |
 | [`20261111000001_task_series_catch_up.sql`](../supabase/migrations/20261111000001_task_series_catch_up.sql) | Recover pending repeating tasks after downtime using the existing scheduler |
+| [`20261112000001_push_delivery.sql`](../supabase/migrations/20261112000001_push_delivery.sql) | Provision Web Push keys in Vault and restrict test alerts to the caller’s current device |
 
 On a new project, apply every migration listed above. Repeating tasks use `pg_cron`. The chat backup migration creates its signing key in Supabase Vault. Neither needs a new secret or setting.
 
@@ -224,34 +225,27 @@ Keep Vercel system variables enabled so the build can identify Production via `V
 
 Web push needs an HTTPS address, so section 9 comes first. **Choose the final address before telling people to turn this on:** browser permission belongs to a web address, and moving later means everyone turns push on again. Background and decisions are in [PUSH_NOTIFICATIONS_PLAN.md](PUSH_NOTIFICATIONS_PLAN.md).
 
-1. **Create the keys.** This writes `.env.push`, which is gitignored. The address is where a push service can reach you if something goes wrong.
-   ```bash
-   npm run push:keys -- you@yourcompany.com
-   ```
-2. **Give the function its secrets,** then delete the file. The private key isn't needed anywhere else.
-   ```bash
-   npx supabase secrets set --env-file .env.push
-   ```
-   ```powershell
-   Remove-Item .env.push
-   ```
-   Or add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` under Edge Functions → Secrets.
-3. **Check the migration.** Section 4 includes `20261110000001_push_notifications.sql`. If upgrading an older installation, apply any missing migrations in order and run `npm run test:db`. The push migration adds the `daymark-push-sweep`, `daymark-deadlines` and `daymark-push-cleanup` schedules, and it can't send anything yet.
-4. **Deploy the function with JWT verification off.** The database calls it, not a signed-in person, and it checks its own secret. In the dashboard editor, add both `index.ts` and `webpush.ts`, and turn off "Enforce JWT verification".
-   ```bash
-   npx supabase functions deploy send-push --no-verify-jwt
-   ```
-5. **Add the public key to the site,** using the value the first command printed, then redeploy. The switch stays hidden until this value exists. In Vercel, add it for **Production only**, like the Supabase values:
-   ```
-   EXPO_PUBLIC_VAPID_PUBLIC_KEY=<the public key>
-   ```
-6. **Switch it on,** once, in the SQL Editor:
-   ```sql
-   select vault.create_secret('https://your-project-ref.supabase.co/functions/v1/send-push', 'push_function_url', 'Where Daymark wakes the push sender');
-   ```
-7. Run the checklist in the plan, with a second account.
+1. Apply both push migrations from section 4. They install the notification queue, schedules, sender helpers and subscription checks.
+2. Deploy the two files in `supabase/functions/send-push`. The sender authenticates database requests with the wake secret and checks user tokens itself for device tests.
 
-**To switch it off,** delete that row. Messages keep working, and queued pushes expire after an hour:
+   ```bash
+   npx supabase functions deploy send-push --project-ref your-project-ref --no-verify-jwt
+   ```
+
+3. For a new installation, replace the contact URL and project reference below and run this once in Supabase SQL Editor. The contact URL must identify a way to reach the operator of your installation. The first authenticated wake generates a signing pair inside the sender and stores it in Supabase Vault.
+
+   ```sql
+   select vault.create_secret('https://example.com/contact', 'push_vapid_subject', 'Web Push contact');
+   select vault.create_secret('https://your-project-ref.supabase.co/functions/v1/send-push', 'push_function_url', 'Wake Daymark push');
+   select public.push_wake();
+   ```
+
+4. Check that `GET /functions/v1/send-push` on the Supabase host returns only a `publicKey`. Daymark retrieves it when the user signs in. Leave `EXPO_PUBLIC_VAPID_PUBLIC_KEY` unset in Vercel for automatic discovery. A build-time override must match the sender.
+5. Open Daymark in Chrome on Android. Go to **Profile → Notifications**, enable **Push notifications on this device**, then tap **Send test notification**. Wait 30 seconds between tests. The confirmation means the push provider accepted the request. Check the phone for the banner and test a regular event from a second account with Daymark closed.
+
+Existing installations can keep all three Edge Function secrets (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`). A complete set overrides Vault. Partial configuration stops delivery. To create a replacement set, use `npm run push:keys -- you@example.com`, upload with `npx supabase secrets set --env-file .env.push` for your project, then remove the local secret file.
+
+**To pause automatic alerts**, remove the wake URL. Messages keep working. Queued pushes expire after an hour. The manual device test still works.
 
 ```sql
 delete from vault.secrets where name = 'push_function_url';
@@ -263,7 +257,7 @@ delete from vault.secrets where name = 'push_function_url';
 select count(*) from public.push_queue where queued_at < now() - interval '10 minutes';
 ```
 
-**To replace the keys,** repeat steps 1, 2 and 5. Browsers resubscribe the next time Daymark opens.
+After rotating keys, remove or update any build-time override. Browsers resubscribe when Daymark reopens.
 
 **iPhones and iPads** get push only from Daymark added to the Home Screen (Share → Add to Home Screen, iOS 16.4 or later) and opened from there. Preferences says so.
 
@@ -278,5 +272,5 @@ select count(*) from public.push_queue where queued_at < now() - interval '10 mi
 | Reset/invite link says "not valid" | The link expired or was used, or its URL is missing from Redirect URLs (§5) |
 | `ENETUNREACH` running db scripts | The direct DB host is IPv6-only; use the Session pooler string from Dashboard → Connect |
 | `node: .env.provision: not found` | Create it from `.env.provision.example` (§6) |
-| No push switch in Preferences | `EXPO_PUBLIC_VAPID_PUBLIC_KEY` is missing from this build, or the browser doesn't support push. On iPhone, add Daymark to the Home Screen first (§10) |
-| Push is on but nothing arrives | `push_function_url` is missing from Vault, or the `send-push` secrets are wrong. Its logs say `rejected by the push service` when the keys are the problem (§10) |
+| No push switch in Preferences | Use a supported browser with HTTPS. On iPhone, launch Daymark from the Home Screen (§10) |
+| Push is on but nothing arrives | Send a test in Profile → Notifications. If accepted, check Chrome’s Android notifications, banner settings and Do Not Disturb. If only automatic pushes fail, check the wake URL, schedules, preferences and sender logs (§10) |

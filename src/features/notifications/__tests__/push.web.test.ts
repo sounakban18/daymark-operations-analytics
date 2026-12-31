@@ -4,7 +4,14 @@ import { router } from 'expo-router';
 import { forgetThisDevice, usePush, usePushSwitch } from '../push.web';
 
 const mockRpc = jest.fn(async (..._args: unknown[]) => ({ data: null, error: null as { message: string } | null }));
-jest.mock('@/lib/supabase', () => ({ db: () => ({ rpc: (...a: unknown[]) => mockRpc(...a) }) }));
+const mockInvoke = jest.fn();
+let mockEndpoint: { url: string } | null = null;
+jest.mock('@/lib/supabase', () => ({
+  get clientEndpoint() {
+    return mockEndpoint;
+  },
+  db: () => ({ rpc: (...a: unknown[]) => mockRpc(...a), functions: { invoke: mockInvoke } }),
+}));
 jest.mock('expo-router', () => ({ router: { push: jest.fn() } }));
 
 const VAPID = 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
@@ -75,11 +82,83 @@ const registerCalls = () => mockRpc.mock.calls.filter((c) => c[0] === 'register_
 
 beforeEach(() => {
   mockRpc.mockClear();
+  mockInvoke.mockReset();
+  mockEndpoint = null;
   (router.push as jest.Mock).mockClear();
   process.env.EXPO_PUBLIC_VAPID_PUBLIC_KEY = VAPID;
 });
 
 describe('usePush: opening the app', () => {
+  it('discovers the public key from the project when Vercel has no key and confirms registration', async () => {
+    delete process.env.EXPO_PUBLIC_VAPID_PUBLIC_KEY;
+    mockEndpoint = { url: 'https://project.example' };
+    const fetchKey = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ publicKey: VAPID })));
+    try {
+      const b = browser({ permission: 'granted' });
+      const { result } = await renderHook(() => {
+        usePush('u1');
+        return usePushSwitch();
+      });
+      await waitFor(() => expect(result.current.state).toBe('on'));
+      expect(fetchKey).toHaveBeenCalledWith('https://project.example/functions/v1/send-push', expect.anything());
+      expect(registerCalls()).toHaveLength(1);
+      expect(b.Notification.requestPermission).not.toHaveBeenCalled();
+    } finally {
+      fetchKey.mockRestore();
+    }
+  });
+
+  it('shows a service outage instead of silently hiding push or claiming it is on', async () => {
+    delete process.env.EXPO_PUBLIC_VAPID_PUBLIC_KEY;
+    mockEndpoint = { url: 'https://project.example' };
+    const fetchKey = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 503 }));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      browser({ permission: 'granted' });
+      const { result } = await renderHook(() => {
+        usePush('u1');
+        return usePushSwitch();
+      });
+      await waitFor(() => expect(result.current.state).toBe('unavailable'));
+      expect(registerCalls()).toHaveLength(0);
+    } finally {
+      fetchKey.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('does not mistake permission for a registered device and allows a retry', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const b = browser({ permission: 'granted', existing: subscription() });
+    mockRpc.mockResolvedValueOnce({ data: null, error: { message: 'failed' } });
+    const { result } = await renderHook(() => {
+      usePush('u1');
+      return usePushSwitch();
+    });
+    await waitFor(() => expect(result.current.state).toBe('failed'));
+    await act(() => result.current.turnOn());
+    expect(result.current.state).toBe('on');
+    expect(b.Notification.requestPermission).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('tests only the current device and requires confirmation from the sender', async () => {
+    const current = subscription();
+    browser({ permission: 'granted', existing: current });
+    const { result } = await renderHook(() => {
+      usePush('u1');
+      return usePushSwitch();
+    });
+    await waitFor(() => expect(result.current.state).toBe('on'));
+    mockInvoke.mockResolvedValueOnce({ data: { accepted: true } });
+    await act(() => result.current.testPush());
+    expect(mockInvoke).toHaveBeenCalledWith('send-push/test', { body: { endpoint: current.endpoint } });
+    mockInvoke.mockResolvedValueOnce({ error: { context: { status: 429 } } });
+    await act(async () => {
+      await expect(result.current.testPush()).rejects.toThrow(/30 seconds/);
+    });
+  });
+
   it('never asks for permission by itself', async () => {
     const b = browser({ permission: 'default' });
     await renderHook(() => usePush('u1'));
@@ -198,7 +277,7 @@ describe('usePushSwitch', () => {
     });
     warn.mockRestore();
     expect(failure?.message).toMatch(/turn on/i);
-    expect(result.current.state).toBe('off');
+    expect(result.current.state).toBe('failed');
   });
 
   it('turning off survives reopening the app', async () => {
