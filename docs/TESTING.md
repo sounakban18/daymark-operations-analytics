@@ -96,7 +96,7 @@ Use a dev project with three accounts: **Owner** (super admin), **Ana** (member 
 
 ### Chat files, chat administration, presence (2026-10-28)
 - [ ] Composer: paperclip attaches a PDF/JPG/PNG/Office/text file (10 MB, or images up to 25 MB before optimizing); unsupported or oversize files show a reason; a file can be sent with or without text
-- [ ] Images show a preview, other files a chip; both open via a short-lived link; non-members of the chat cannot open them
+- [ ] Images show a preview and other files a chip. Ordinary non-members cannot request new chat file links. Existing signed links can remain valid for up to an hour.
 - [ ] Emoji button inserts at the cursor
 - [ ] Only the workspace owner/administrators see "New chat", "Edit details" and "Export chat"; a manager with "Archive and restore chats" can still archive
 - [ ] Export downloads a .txt (web) / opens Share (phone) and appears in the audit log
@@ -132,6 +132,8 @@ Use a dev project with three accounts: **Owner** (super admin), **Ana** (member 
 - [ ] Choosing several people on a task: all see it and can change its status; the list shows "+N"
 - [ ] Repeat: "Does not repeat" shows nothing else. Daily, Weekly (several days) and Monthly on the 31st each give the right summary and dates.
 - [ ] A repeating task appears at its start time with Daymark closed, as its own task, with the due time and an unticked checklist
+- [ ] Run `npm run test:db` on a migrated test project. The scheduler checks simulate ten pending dates, retries, a failed batch, date and count limits, and a schedule edit during catch-up.
+- [ ] On staging, confirm the existing `daymark-task-series` job runs every minute. After a pause, check that each pending date creates one task with its original deadline and the next scheduled date moves into the future.
 - [ ] Tasks → Repeating lists it; editing shows "This task only / This and future tasks"; Stop repeating ends future ones and keeps existing ones
 - [ ] Deactivate one person on a series: the next task continues with the others and the creator is told once
 - [ ] Backup: download; the audit log shows it; the ZIP matches docs/CHAT_BACKUP.md

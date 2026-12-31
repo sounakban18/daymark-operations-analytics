@@ -2,6 +2,8 @@
 
 Administration → Chat backup. Workspace owner and administrators only, in a web browser.
 
+**Keep the ZIP private.** A signature checks integrity. The contents are unencrypted, so anyone holding a copy can read them. Store backups in a restricted, encrypted location. Check for missing attachments and test recovery before relying on a copy. Arrange separate backups for tasks, other database records and stored files.
+
 ## What a backup contains
 
 Every chat in the workspace, including private chats the administrator isn't in, with messages in their original order. It appears in the audit log. Passwords, PINs, biometric registrations, sessions, roles and permissions are never read or written by this feature.
@@ -24,7 +26,7 @@ Edge Functions are limited to 256 MB of memory and 2 s of CPU per request, so th
 
 - `chat_backup_begin` / `chat_backup_chat` / `chat_backup_finish` check the administrator, supply each chat's exact text with its checksum, and sign the contents list.
 - The signing key is in Supabase Vault and never leaves the database. Nothing else can produce a valid signature, so an edited ZIP can't plant messages under someone else's name.
-- Chat files are readable only while that person's own audited backup is open (1 hour at most, closed when it finishes).
+- Extra access to request chat files lasts while the administrator's audited backup is open, up to one hour. A signed file link already issued can remain valid for one hour from creation if the file still exists.
 
 A file's checksum comes from the browser that downloaded it, because the server can't hash large files within its limits. An administrator could therefore alter a file's bytes before finishing a backup. Messages can't be altered this way, since the server hashes those.
 

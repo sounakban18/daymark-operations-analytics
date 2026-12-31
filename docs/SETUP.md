@@ -77,8 +77,15 @@ Migrations live in `supabase/migrations/` and are idempotent. Apply them in file
 | `20261108000001_chat_backup.sql` | Signed chat backup and add-only restore; creates the signing key in Vault |
 | `20261109000001_admin_task_oversight.sql` | The workspace owner and administrators can view every task, read-only |
 | `20261110000001_push_notifications.sql` | Web push: subscriptions, queue and wake; deadline reminders with the app closed. See section 10 to enable delivery |
+| [`20261111000001_task_series_catch_up.sql`](../supabase/migrations/20261111000001_task_series_catch_up.sql) | Recover pending repeating tasks after downtime using the existing scheduler |
 
-On a new project, apply every migration listed above. Repeating tasks use `pg_cron`, and chat backups use a signing key the migration creates in Supabase Vault; neither needs a new secret or setting. If the Supabase project is paused, repeating tasks wait with it, and any run more than 30 minutes late is skipped. To (re)apply, pick one:
+On a new project, apply every migration listed above. Repeating tasks use `pg_cron`. The chat backup migration creates its signing key in Supabase Vault. Neither needs a new secret or setting.
+
+**Upgrading an existing project.** Apply missing migrations in order. If all earlier migrations are installed, run just the catch-up migration in the SQL Editor. No new cron job or app build is required. A Git push alone does not update a deployed database.
+
+Once the scheduler resumes, each selected series processes up to seven pending dates per minute, oldest first. Deadlines keep their original offsets, so some tasks may appear overdue. Wait for recovery before rescheduling. Stopping a series cancels any remaining dates. The migration leaves dates already skipped by the old scheduler untouched. Review historical gaps manually to avoid recreating deliberately deleted tasks.
+
+Choose one migration method.
 
 - SQL Editor: paste each file in order and run.
 - Bundled runner: `DATABASE_URL='postgresql://postgres:<url-encoded password>@db.<ref>.supabase.co:5432/postgres' npm run db:migrate` (export the variable in your shell instead of saving it).

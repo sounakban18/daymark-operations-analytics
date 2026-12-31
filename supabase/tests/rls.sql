@@ -128,6 +128,8 @@ declare
   t_old uuid := gen_random_uuid();
   m_old uuid := gen_random_uuid();
   s_a uuid;
+  s_backlog uuid;
+  backlog_start timestamptz := now() - interval '217 hours';
   t_group uuid := gen_random_uuid();
   t_personal uuid := gen_random_uuid();
   t_review uuid := gen_random_uuid();
@@ -706,10 +708,64 @@ begin
   update public.task_series set next_run_at = (select occurrence_at from public.tasks where series_id = s_a) where id = s_a;
   perform public.generate_due_task_occurrences();
   perform pg_temp.ok('a retry of the same moment never duplicates', (select count(*) from public.tasks where series_id = s_a) = 1);
-  update public.task_series set next_run_at = now() - interval '3 days' where id = s_a;
+  perform pg_temp.ok('a retry does not advance the counter twice',
+    (select occurrences = 1 from public.task_series where id = s_a));
+
+  -- Ten daily dates due, the newest already an hour late. Use a real past
+  -- start so every next date is derived by the production calendar helper.
+  insert into public.task_series (organization_id, created_by, title, frequency, start_at, time_zone,
+                                  next_run_at, due_after, checklist)
+    select organization_id, created_by, 'Recover daily', 'daily', backlog_start, 'UTC',
+           backlog_start, interval '90 minutes', array['Review'] from public.task_series where id = s_a
+    returning id into s_backlog;
   perform public.generate_due_task_occurrences();
-  perform pg_temp.ok('missed runs are skipped: no pile-up, next one on schedule',
-    (select count(*) from public.tasks where series_id = s_a) = 1 and (select next_run_at > now() from public.task_series where id = s_a));
+  perform pg_temp.ok('extended downtime leaves an exact continuation point after a bounded batch',
+    (select occurrences = 7 and next_run_at = backlog_start + interval '168 hours' from public.task_series where id = s_backlog)
+    and (select count(*) from public.tasks where series_id = s_backlog) = 7);
+  perform pg_temp.login(alice);
+  perform pg_temp.denied('rescheduling cannot erase pending work',
+    format('select public.update_task_series(%L, %L, %L, %L, %L, null, %L, %L, null, now(), 90, %L)',
+           s_backlog, 'Recover daily', '', 'normal', '{}', 'daily', '{}', 'UTC'));
+  perform pg_temp.logout();
+  perform public.generate_due_task_occurrences();
+  perform public.generate_due_task_occurrences();
+  perform pg_temp.ok('catch-up creates every date once with its original deadline and checklist',
+    (select count(*) = 10 and bool_and(t.due_at = t.occurrence_at + interval '90 minutes')
+       from public.tasks t join public.task_checklist_items i on i.task_id = t.id
+       where t.series_id = s_backlog and i.title = 'Review' and not i.is_done)
+    and not exists (select backlog_start + i * interval '24 hours' from generate_series(0,9) i
+                    except select occurrence_at from public.tasks where series_id = s_backlog)
+    and (select occurrences = 10 and next_run_at = backlog_start + interval '240 hours'
+         from public.task_series where id = s_backlog));
+  perform pg_temp.login(alice);
+  perform public.update_task_series(s_backlog, 'Recover daily', '', 'normal', '{}', null, 'daily', '{}', null, now(), 90, 'UTC');
+  perform pg_temp.logout();
+  -- Use distinct dates for the remaining boundary checks.
+  update public.task_series set next_run_at = backlog_start - interval '1 hour', start_at = backlog_start - interval '1 hour',
+    occurrences = 0, end_type = 'after', end_count = 2 where id = s_backlog;
+  perform public.generate_due_task_occurrences();
+  perform pg_temp.ok('catch-up stops at the occurrence limit',
+    (select occurrences = 2 and next_run_at is null from public.task_series where id = s_backlog)
+    and (select count(*) from public.tasks where series_id = s_backlog) = 12);
+  update public.task_series set next_run_at = backlog_start - interval '2 hours', start_at = backlog_start - interval '2 hours',
+    end_type = 'on_date', end_date = ((backlog_start - interval '2 hours') at time zone 'UTC')::date where id = s_backlog;
+  perform public.generate_due_task_occurrences();
+  perform pg_temp.ok('catch-up includes the last local date and stops there',
+    (select occurrences = 3 and next_run_at is null from public.task_series where id = s_backlog)
+    and (select count(*) from public.tasks where series_id = s_backlog) = 13);
+  -- Force the calendar calculation to fail after the first insert.
+  update public.task_series set time_zone = 'Invalid/Zone', end_type = 'after', end_count = 4,
+    next_run_at = backlog_start - interval '3 hours' where id = s_backlog;
+  perform public.generate_due_task_occurrences();
+  perform pg_temp.ok('a failed batch leaves both the cursor and task rows untouched',
+    (select occurrences = 3 and next_run_at = backlog_start - interval '3 hours' and last_error is not null
+       from public.task_series where id = s_backlog)
+    and (select count(*) from public.tasks where series_id = s_backlog) = 13);
+  update public.task_series set time_zone = 'UTC' where id = s_backlog;
+  perform public.generate_due_task_occurrences();
+  perform pg_temp.ok('the next successful run recovers the failed date once and clears the error',
+    (select occurrences = 4 and next_run_at is null and last_error is null from public.task_series where id = s_backlog)
+    and (select count(*) from public.tasks where series_id = s_backlog) = 14);
   perform pg_temp.login(alice);
   perform pg_temp.allowed('a task from a series can be completed on its own',
     format('update public.tasks set status = %L where series_id = %L', 'completed', s_a));

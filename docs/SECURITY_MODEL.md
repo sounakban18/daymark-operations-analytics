@@ -2,8 +2,8 @@
 
 ## Threat boundaries
 
-- **The client is untrusted.** Anything in the app bundle, local storage or a request body can be forged. The only values exposed to the client are the Supabase URL and the anon/publishable key.
-- **Postgres (RLS + triggers + SECURITY DEFINER RPCs) is the security boundary.** Every organization-owned table has RLS enabled. `anon` has no table privileges at all.
+- **The client is untrusted.** Treat local storage and incoming requests as untrusted. Public configuration includes the Supabase URL, publishable or anon key and optional VAPID public key. Keep server secrets out of the app.
+- **Postgres enforces data access** through grants, row level security (RLS), triggers and server functions. The public avatar bucket and temporary file links have separate download rules described below.
 - **Trusted server code:** three Edge Functions use the service role. `invite-member` uses it only to send the Auth invite email after an RLS-checked insert made with the caller's own JWT. `app-lock` uses it for WebAuthn challenges and credentials. `send-push` uses it only to call `push_claim` and `push_settle`, and takes no input.
 - **Superuser-only:** `bootstrap_platform_owner()` and direct writes to `platform_owners`.
 
@@ -12,7 +12,7 @@
 | Concept | Where | Grants by itself |
 |---|---|---|
 | Platform Owner | `platform_owners` (no client write policy) | Protection: cannot be demoted, deactivated or have grants changed except by the owner |
-| Super admin | `organization_members.role = 'super_admin'` | All module + admin permissions. Reading a group's **messages** still requires membership in that group. Every **task** in the workspace can be viewed, read-only (see "Administrator view of all tasks") |
+| Super admin | `organization_members.role = 'super_admin'` | All module + admin permissions. Reading messages in the chat screen requires membership. Workspace backups include all chats. Every **task** in the workspace can be viewed, read-only (see "Administrator view of all tasks") |
 | Manager / Member | `organization_members.role` | Baseline only: `home.read`, `notifications.*`, `profile.*`. Manager is a label |
 | Job title | `organization_members.job_title` | Nothing |
 | Department | `department_members` | Nothing. It's an organizational label and never grants group or module access |
@@ -23,10 +23,10 @@ The catalog lives in the `permission_grants` CHECK constraint and `public.role_p
 
 ## Core rules (SQL helper functions, `SECURITY DEFINER`, `search_path = ''`)
 
-- `current_org_id()`: the caller's org, **only if their membership is `active`**. Deactivated and pending users therefore match no org-scoped policy, so access stops on the next request.
+- `current_org_id()` requires active membership. Deactivation blocks organization-scoped queries. People can still read their own membership status. Existing downloads and previously issued links are separate.
 - `has_perm(p, group)`: true if the role default includes it, or an org-wide grant exists, or a grant scoped to that group exists.
 - `is_group_member(g)`: the caller is in the group **and** active in its org.
-- `task_visible_to(uid, …)`: for a **group task**, the user must be a group member with `tasks.read` for that group. For a **personal task**, they need `tasks.read` and must be its creator, assignee or reviewer.
+- For regular task access, group tasks require group membership and `tasks.read` in that group. Personal tasks require `tasks.read` plus a creator, assignee, co-assignee or reviewer relationship. The administrator read policy also covers private tasks. It grants no extra write rights or series access.
 
 Helpers that take an arbitrary user id (`user_has_perm`, `user_in_group`, `task_visible_to`, `notify`) are revoked from API roles, so nobody can probe other users' access.
 
@@ -38,16 +38,16 @@ Helpers that take an arbitrary user id (`user_has_perm`, `user_in_group`, `task_
 | organization_members | own row (always) + colleagues | `admin.members.update/deactivate`. Guard trigger: no self role/status change, Platform Owner protected, only super admins grant or remove super admin |
 | invitations | `admin.members.invite` | insert/cancel with `admin.members.invite`. Guard: starter permissions must be held by the inviter, starter groups must be manageable by them |
 | departments, department_members | org members | `admin.departments.manage` |
-| groups | members of that group, or `admin.groups.manage` | `admin.groups.manage` or `chat.manage_groups` (+ membership for edits) |
+| groups | Members of the group or users with `admin.groups.manage` | Creating chats and editing names, descriptions and department labels require an organization administrator. Archiving has separate permission checks. |
 | group_members | same as groups | `admin.groups.manage`, or member + `chat.manage_members` for that group |
 | permission_grants | own grants or `admin.permissions.manage` | `admin.permissions.manage` **and** the caller holds that permission at that scope (delegation), never for yourself, never on the Platform Owner unless you are the owner |
-| messages | group member + `chat.read` for the group | group member + `chat.send`, group not archived. `author_id` and `created_at` are forced server-side. Immutable (no update/delete) |
-| tasks | `task_visible_to` | insert: `tasks.create` (+ group membership). Guard trigger: `created_by`/org forced, assigning others needs `tasks.assign` at scope, assignee/reviewer must be able to see the task, converted tasks stay in the message's group, `in_review` and `completed` transitions only via RPC when review applies, assignees without manage rights can change status only |
-| task_checklist_items | can read task | creator / assignee / `tasks.assign` |
-| task_comments | can read task | can read task. Author forced |
-| task_reviews | can read task | **RPC only**, append-only (no update/delete privilege) |
+| messages | Chat members with `chat.read`, subject to Do not disturb. Workspace backups have separate access. | Sending requires `chat.send` in an active chat. The server sets the author and timestamp. Authors can edit for 15 minutes and administrators in the chat can delete through dedicated functions. |
+| tasks | Regular task access or administrator oversight | insert: `tasks.create` (+ group membership). Guard trigger: `created_by`/org forced, assigning others needs `tasks.assign` at scope, assignee/reviewer must be able to see the task, converted tasks stay in the message's group, `in_review` and `completed` transitions only via RPC when review applies, assignees without manage rights can change status only |
+| task_checklist_items | `can_view_task` including administrator oversight | creator / assignee / `tasks.assign` |
+| task_comments | `can_view_task` including administrator oversight | can read task. Author forced |
+| task_reviews | `can_view_task` including administrator oversight | **RPC only**, append-only (no update/delete privilege) |
 | notifications | recipient (active) | recipient may change `read_at` only. Rows are created by DEFINER triggers/RPCs |
-| audit_logs | `admin.audit.read` | triggers only (no client write privilege) |
+| audit_logs | `admin.audit.read` | Triggers and server functions only |
 | push_subscriptions, push_queue | nobody in the app | `register_push_subscription` and `unregister_push_subscription` for your own; triggers and the sender otherwise |
 
 ### Workflow RPCs
@@ -63,15 +63,15 @@ Helpers that take an arbitrary user id (`user_has_perm`, `user_in_group`, `task_
 - **Notifications store ids, never titles or snippets.** The client resolves text through RLS-checked embeds. If the recipient lost access, the embed is null and the UI shows "An item you no longer have access to was updated".
 - **Mentions** are filtered server-side to people in the group, so mentioning an outsider creates no notification.
 - **Forbidden and missing look identical:** deep links to inaccessible tasks, groups or messages render the same neutral "You don't have access to this …" page.
-- **Search** is server-side (`ilike` through RLS). There's no client-side filtering of broad data.
-- **Realtime** publishes only `messages`, `notifications` and `organization_members`. Inserts and updates are RLS-filtered. Tables whose DELETE events would leak keys (`group_members`, `tasks`) are deliberately excluded.
+- **Search** works within the records the caller can access. Display filters do not grant permissions.
+- **Realtime** migrations include `messages`, `notifications`, `organization_members` and `user_availability`. Access checks apply to inserts and updates. Avoid sensitive data in delete events.
 - **Revocation:** an open conversation re-checks access every 30 s and on reconnect, and drops cached messages when access is gone. The account (role, grants, status) is re-fetched every 60 s, on focus, and immediately on a realtime change to the user's membership. Sign-out clears the whole query cache.
 - User content is rendered as plain `<Text>`, never as HTML.
-- No analytics or third-party trackers. Avatars are initials, not remote images.
+- The Home dashboard calculates task statistics from visible assignments. Profile photos load from Storage, with initials as a fallback.
 
 ## Audit
 
-Triggers write `audit_logs` for: member insert, role/status/job changes, grants and revocations, group and department membership changes, invitations, groups, departments, Platform Owner rows, and review decisions. Metadata contains row snapshots of those tables, which hold no secrets.
+Triggers and server functions record membership, permission, invitation, group, department and review changes, plus actions such as message deletion, chat export and workspace backup. Audit records can contain personal information. Task views and administrators joining chats themselves are not logged.
 
 ## First Super Admin provisioning
 
@@ -96,51 +96,46 @@ Triggers write `audit_logs` for: member insert, role/status/job changes, grants 
 
 - Supabase Auth sessions (implicit flow, so admin-initiated invite links work). **Web:** supabase-js default persistence (localStorage). **Native:** iOS Keychain / Android Keystore via `expo-secure-store`, chunked because sessions exceed SecureStore's ~2 KB value limit (`src/lib/secureStorage.ts`). Tokens are never logged.
 - The client config guard (`src/lib/config.ts`) refuses to start if the bundled key is a secret/service-role key.
-- Deactivation during a session: the next request returns nothing (RLS). The membership realtime event, or the next 60 s refresh, switches the app to the "access deactivated" screen.
+- Deactivation blocks new organization-scoped reads. A membership event or account refresh updates the screen. The app cannot retract copies already downloaded.
 - Password reset never reveals whether an account exists.
 
 ## Automated authorization tests
 
-`supabase/tests/rls.sql` (`npm run test:db`) impersonates users exactly as PostgREST does (`set local role authenticated` + `request.jwt.claims`) inside a transaction that is always rolled back. It covers 70+ checks, including:
+Run `npm run test:db` against a migrated test database. [The SQL suite](../supabase/tests/rls.sql) simulates app roles and token claims inside a transaction that the test runner rolls back.
 
-- unauthenticated access is denied; deactivated and pending users see nothing;
-- non-members can't read a group's messages, tasks, checklists, comments or chat-list entry;
-- group membership without module grants shows nothing; department membership doesn't grant the department's groups;
-- no self role change, no self-grant, no `platform_owners` write, no bootstrap, no internal helper calls;
-- author spoofing is overwritten; mentions are filtered;
-- no assigning into or moving into inaccessible groups; field-level task rules;
-- approvals: wrong reviewer, self-approval, missing comment, double decision, append-only history;
-- delegation limits; Platform Owner protection; super admin can't read group messages without membership;
-- notifications don't reach outsiders and can't be rewritten;
-- invitations: starter access is applied, and only authorized inviters can invite;
-- revocation: removing a member hides group messages and tasks immediately, even for the assignee.
+- **Workspace access.** Check anonymous, pending, deactivated and active users. Verify that department membership alone grants no chat access.
+- **Permissions.** Check role changes, delegation, owner protection, invitation permissions and restrictions on internal functions.
+- **Chat privacy.** Check authorship, mentions, group removal, file access and the separate administrator backup rules.
+- **Tasks.** Check assignment, group changes, approval decisions, review history and administrator read-only access.
+- **Scheduling.** Simulate downtime, duplicate runs, failed batches, end limits and rescheduling during recovery.
+- **Notifications.** Check recipient visibility, read status and push delivery rules.
 
 ## Known limitations
 
-- **Super admins can view every task, including private ones, read-only.** Viewing isn't recorded in the audit log, because reads aren't audited anywhere in Daymark.
+- **Super admins can view every task, including private ones.** Oversight grants read-only access. Viewing a task does not create an audit entry.
 - **Changing a password checks the current one in the app only.** See "Changing a password".
 - **Super admins can add themselves to any group** (`admin.groups.manage`) and then read it. This is a product decision (2026-10-31): an administrator joining a chat themselves is **not** audited. Adding someone else still is. A chat's member list always shows who is in it.
 - Group-scoped `admin.*` grants are not supported; admin permissions are org-wide.
-- Permission revocation is noticed within 60 s (or on focus) for module visibility, but the data itself is denied immediately by RLS.
+- The app refreshes module permissions every 60 seconds and on focus. RLS checks new queries against current permissions. Previously downloaded data and valid signed links can outlive a permission change.
 - Realtime DELETE events for `notifications` carry only notification ids.
 - No MFA enforcement in-app; configure MFA policies in Supabase if needed.
-- No attachments yet, so there are no Storage policies to review.
-- The dependency audit reports a `zod` advisory inside `@expo/cli` (build tooling, not shipped in the app). It's waiting on an Expo patch.
+- Chat files use private Storage. Anyone holding a valid signed link can download its file until expiry if the object still exists. Daymark requests one-hour links. See [Supabase Storage access rules](https://supabase.com/docs/guides/storage/buckets/fundamentals).
+- Check dependency advisories against the current lockfile before release. Historical audit results do not describe the current installation.
 
 ## Chat files, chat administration and presence (2026-10-28)
 
 - **Attachments** live in the private `chat-files` bucket under `<chat id>/<random id>/<safe name>`.
-  - Storage policies allow uploads only by people who can send in that (non-archived) chat, and reads (signed URLs) only by people who can read it.
+  - Normal uploads require permission to send in an active chat. To request a file link, members need chat read access and a referenced file, upload ownership or administrator rights. Authorized backup and restore operations have separate Storage rules.
   - The bucket enforces 10 MB and an allow-list of types (no SVG/HTML/executables).
   - `messages_before_insert` re-checks that the file exists in that chat's folder and was uploaded by the sender, and copies type and size from Storage.
-  - A sent file cannot be deleted; an unsent upload can be removed by its owner, and the composer does so when it closes.
+  - Files referenced by messages cannot be removed directly. Unreferenced files can be cleaned up by the uploader or an authorized administrator. Restore operations have their own cleanup rules.
   - Before upload, the sender's device checks that the file's bytes match its type, so a renamed program is refused. This runs on the client, so it stops mistakes and disguised files, not someone calling the Storage API directly. The bucket's type and size rules are the server-side limits; files are only ever served from Storage, with their stored type.
   - JPEG, PNG and WebP are optimized on the sender's device. Re-encoding removes EXIF data, including GPS location, unless the original is kept because it wasn't worth shrinking. Documents and backup restores are stored byte for byte.
 - **Web hosting headers** (`vercel.json`): a Content-Security-Policy allowing scripts only from the app's own files and connections only to Supabase, plus `X-Frame-Options: DENY`, `nosniff` and `no-referrer`. The theme script is a separate file so inline scripts can stay forbidden.
 - **Chat administration:** `is_org_admin()` = active super admin, or the Platform Owner while an active member.
   - `groups_admin_guard` restricts creating chats and changing a chat's name, description or department label to them.
   - Archiving and membership keep their previous rules.
-- **Export:** `export_chat_history()` requires `is_org_admin()` **and** membership of the chat (administrators still never read chats they aren't in), and writes a `groups.export` audit row.
+- **Single-chat export** requires `is_org_admin()` and membership in that chat. It creates a `groups.export` audit entry. The separate workspace backup includes chats outside the administrator’s membership.
 - **Presence:** clients call `heartbeat()` / `presence_leave()` for their own row only.
   - `user_presence` is readable only by `is_org_admin()` in the same organization.
   - `admin_active_users()` computes online (< 75 s), away (< 5 min, background) or offline on the server clock, and lists active members only.
@@ -178,37 +173,39 @@ Everyone must set a 4-digit PIN after signing in. Daymark then locks after 10 mi
 `messages` still has no UPDATE or DELETE policy. Both changes go through security-definer functions.
 
 - **`edit_message`:** author only, within 15 minutes by the server clock, still allowed to send in that chat. It overwrites the text and sets `edited_at`; no history is kept. Only people newly @mentioned are notified.
-- **`admin_delete_message`:** `is_org_admin()` and member of that chat. It removes the row permanently. Replies lose their quote and tasks lose their link (`ON DELETE SET NULL`), and notifications about it go too (`CASCADE`). The audit row records who, whose message and when, never the text.
-- **Files:** a chat file is readable only while a message uses it, by its uploader before sending, or by administrators in that chat (who need to see it to remove it). So a deleted message's file is out of reach at once, even if removing it from Storage fails.
+- **`admin_delete_message`:** `is_org_admin()` and member of that chat. It removes the live row. A prior backup can restore it. Replies lose their quote and tasks lose their link (`ON DELETE SET NULL`), and notifications about it go too (`CASCADE`). The audit row records who, whose message and when, never the text.
+- **Files.** Deleting a message removes its link to the file. Authorized users may still have cleanup access, and existing signed links may work until expiry if the object remains. Deletion cannot retract downloaded files or earlier backups.
 
 ## Several assignees (2026-10-31)
 
-`assignee_id` stays the lead; `co_assignees` have the same rights. `task_row_visible_to` is the single visibility check and is closed to clients. RLS calls `task_row_visible`, which only answers for the person asking, so nobody can probe another person's access. Adding someone still needs `tasks.assign`, and they must have access to the task. The people check runs only when people change, so a later update can't fail because someone has since been deactivated.
+`assignee_id` stays the lead; `co_assignees` have the same rights. `task_row_visible_to` checks ordinary task visibility and is closed to clients. RLS calls `task_row_visible`, which only answers for the person asking, so nobody can probe another person's access. Adding someone still needs `tasks.assign`, and they must have access to the task. The people check runs only when people change, so a later update can't fail because someone has since been deactivated.
 
 ## Repeating tasks (2026-10-31)
 
 `task_series` is readable by the people who could see one of its tasks and is written only through functions. Creating one needs `tasks.create` (and `tasks.assign` to include others). Managing one needs to be its creator with `tasks.update_own`, or to hold `tasks.assign`.
 
-`generate_due_task_occurrences` runs from `pg_cron` every minute inside the database and can't be called by app users. A unique index on `(series_id, occurrence_at)` makes retries harmless. A run up to 30 minutes late still creates its task; anything older is skipped by decision, and the next one appears on schedule. Times use the series' stored time zone, so 09:00 stays 09:00 through daylight-saving changes.
+`pg_cron` calls `generate_due_task_occurrences` every minute. It selects up to 500 due series. App users cannot run the scheduler. Each selected series processes up to seven pending dates in order and saves the next date for a later run. Original scheduled times, due offsets, local time zones and end limits still apply. Recovered tasks may already be overdue. A row lock and unique index on `(series_id, occurrence_at)` prevent duplicates. An error rolls back the affected series batch for retry.
+
+Rescheduling waits while dates are pending. Explicitly stopping a series cancels pending and future dates. Archived chats still take no new tasks and consume their scheduled dates. The [catch-up migration](../supabase/migrations/20261111000001_task_series_catch_up.sql) starts from each stored next date. It cannot distinguish dates skipped by older code from intentionally deleted tasks and does not recreate past gaps.
 
 If someone on a series can no longer work on it, the others continue and the creator is told once. If nobody is left, the task is created unassigned. A creator losing access doesn't stop the series.
 
-## Offline mode (2026-10-31)
+## Do not disturb (offline mode)
 
 Personal, for `is_org_admin()` only, enforced in `set_offline_mode`. Each person controls only their own. While on:
 
-- `messages_select` hides other people's messages created after `offline_since`. The chat list, search, realtime and file access follow automatically because they go through that policy.
+- `messages_select` hides other people's messages created after `offline_since`. Chat files have separate Storage policies.
 - `notify` marks every new notification `held`, and `notifications_select` hides held ones.
 - `heartbeat` does nothing, so presence shows offline.
 - `group_reads` can't move past `offline_since`, so opening a chat doesn't mark hidden messages as read.
 
 Going online releases everything in one transaction, safe to repeat. Losing administrator access or ownership releases it automatically through triggers. Everyone else is unaffected. This is separate from network loss, which behaves as before.
 
-A backup started while offline still contains everything, because a backup is deliberately complete.
+Do not disturb filters the interactive chat view. It does not narrow the scope of a workspace backup.
 
 ## Chat backup and restore (2026-10-31)
 
-See [CHAT_BACKUP.md](CHAT_BACKUP.md). This deliberately changes the earlier rule that administrators never read chats they aren't in: a backup covers all workspace chats. It is limited to `is_org_admin()`, audited (`chats.backup`, `chats.restore`), and the app's wording says so. Reading messages inside the app still requires membership.
+A [workspace backup](CHAT_BACKUP.md) includes every chat, even private chats the administrator has not joined. Only organization administrators can run it. Backups and restores are audited. The ZIP is signed but unencrypted. Protect it as confidential data. A restore can bring back intentionally deleted messages. This feature does not back up the entire database.
 
 ## Administrator view of all tasks (2026-10-31)
 
@@ -224,9 +221,9 @@ A product decision: the workspace owner and administrators can view every task i
 
 ## Push notifications (2026-11-02)
 
-Web push, for every chat message and every notification. Decisions and rollout are in [PUSH_NOTIFICATIONS_PLAN.md](PUSH_NOTIFICATIONS_PLAN.md).
+Optional web push delivers eligible alerts according to subscriptions, permissions and preferences. See [setup section 10](SETUP.md#10-push-notifications-edge-function).
 
-- **Nothing private leaves the database.** `push_text` gives fixed wording per type, and `push_claim` never selects a title, message, chat name or person's name. Links hold only ids, and the screens they open re-check access. Payloads are also encrypted to the browser (RFC 8291), so push services can't read them.
+- **Notification content.** Push alerts use generic text. Links can contain record IDs. Opening a link requires the usual access checks. Browser push payloads are encrypted in transit to the browser.
 - **Checked twice.** `notify` and the triggers decide what is queued. `push_still_allowed` checks active membership, Do not disturb, preferences, `task_row_visible_to`, chat access and read state again just before sending.
 - **Do not disturb.** Held notifications are never queued, and plain-message pushes are dropped while it's on. Turning it off sends no pushes; everything waits in the app.
 - **Closed tables.** The app can't read or write `push_subscriptions` or `push_queue` directly. `push_claim` and `push_settle` are for `service_role` only.
