@@ -23,7 +23,7 @@ type ButtonProps = {
   accessibilityHint?: string;
 };
 
-const LABEL_SIZE = Platform.OS === 'ios' ? 17 : 16;
+const LABEL_SIZE = 17;
 
 export function Button({
   label,

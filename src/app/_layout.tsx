@@ -13,7 +13,8 @@ import { useReducedMotion } from '@/lib/a11y';
 import { configError } from '@/lib/supabase';
 import { AuthProvider, useAuth } from '@/providers/AuthProvider';
 import { ThemeProvider, useTheme } from '@/theme/ThemeProvider';
-import { light } from '@/theme/tokens';
+import { light, type as typeScale } from '@/theme/tokens';
+import { useAppFonts } from '@/theme/useAppFonts';
 
 SplashScreen.preventAutoHideAsync().catch(() => undefined);
 
@@ -27,7 +28,6 @@ const queryClient = new QueryClient({
   },
 });
 
-// System fonts only (SF Pro on Apple devices): nothing to download before first paint.
 export default function RootLayout() {
   return (
     <SafeAreaProvider>
@@ -48,7 +48,8 @@ function RootNavigator() {
   const { colors, scheme, ready: themeReady } = useTheme();
   const { configured, initializing, session } = useAuth();
   const reduceMotion = useReducedMotion();
-  const loaded = themeReady && !initializing;
+  const fontsReady = useAppFonts();
+  const loaded = themeReady && fontsReady && !initializing;
 
   useEffect(() => {
     if (loaded) SplashScreen.hideAsync().catch(() => undefined);
@@ -118,9 +119,11 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   console.error(error);
   return (
     <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24, backgroundColor: light.background }}>
-      <Text style={{ fontSize: 20, fontWeight: '600', color: light.text }}>Something went wrong</Text>
-      <Text style={{ color: light.textMuted, textAlign: 'center' }}>The app hit an unexpected error. Your data is safe.</Text>
-      <Text accessibilityRole="button" onPress={retry} style={{ color: light.primary, fontWeight: '600', padding: 12 }}>
+      <Text style={[typeScale.title, { color: light.text }]}>Something went wrong</Text>
+      <Text style={[typeScale.body, { color: light.textMuted, textAlign: 'center' }]}>
+        The app hit an unexpected error. Your data is safe.
+      </Text>
+      <Text accessibilityRole="button" onPress={retry} style={[typeScale.heading, { color: light.primary, padding: 12 }]}>
         Try again
       </Text>
     </View>

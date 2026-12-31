@@ -11,8 +11,17 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <style id="expo-reset">
+      /* Apple browsers use their system face first. Other browsers load one local variable font. */
+      @font-face {
+        font-family: 'Daymark Inter';
+        src: url('/assets/fonts/inter-latin.woff2') format('woff2');
+        font-weight: 400 700;
+        font-style: normal;
+        font-display: swap;
+      }
       html,
       body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Daymark Inter', system-ui, sans-serif;
         height: 100%;
       }
       html {

@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { AlarmClock, AtSign, CheckCircle2, Hash, Plus, Stamp, TriangleAlert, type LucideIcon } from 'lucide-react-native';
+import { AlarmClock, AtSign, CheckCircle2, Hash, Lock, Plus, Stamp, TriangleAlert, type LucideIcon } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 
 import { TopActions } from '@/components/AppShell';
@@ -9,6 +9,7 @@ import {
   Card,
   EmptyState,
   ErrorState,
+  IconButton,
   ListRow,
   LoadingState,
   PageHeader,
@@ -18,6 +19,7 @@ import {
   Txt,
 } from '@/components/ui';
 import { BarChart, SegmentBar } from '@/components/ui/Chart';
+import { useAppLock } from '@/features/applock/AppLock';
 import { useReviewQueue } from '@/features/approvals/api';
 import { DoNotDisturbNotice } from '@/features/availability/availability';
 import { useGroups } from '@/features/chat/api';
@@ -38,6 +40,7 @@ function greeting(d = new Date()) {
 export default function Home() {
   const account = useAccount();
   const { can } = useAuth();
+  const { lockNow } = useAppLock();
   const canTasks = can('tasks.read');
   const canChat = can('chat.read');
   const canReview = can('approvals.read');
@@ -46,7 +49,16 @@ export default function Home() {
   return (
     <Screen
       header={
-        <PageHeader eyebrow={formatLongDay(new Date())} title={name ? `${greeting()}, ${name}` : greeting()} actions={<TopActions />} />
+        <PageHeader
+          eyebrow={formatLongDay(new Date())}
+          title={name ? `${greeting()}, ${name}` : greeting()}
+          actions={
+            <>
+              <IconButton icon={Lock} label="Lock Daymark" variant="surface" onPress={lockNow} />
+              <TopActions />
+            </>
+          }
+        />
       }
     >
       <DoNotDisturbNotice />

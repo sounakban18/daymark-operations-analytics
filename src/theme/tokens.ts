@@ -308,13 +308,13 @@ export const glassBlur = { nav: 16 } as const;
 /** Apple's continuous ("squircle") corners where the platform supports them. */
 export const curve = Platform.OS === 'ios' ? ({ borderCurve: 'continuous' } as const) : null;
 
-// System fonts only: SF Pro on Apple devices, Segoe UI Variable on Windows,
-// Roboto on Android. Nothing to download, so first paint is faster.
-const stack = (face: 'Text' | 'Display') =>
-  `-apple-system, BlinkMacSystemFont, "SF Pro ${face}", "Segoe UI Variable ${face}", "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif`;
+// iOS uses the system font with automatic optical sizing. Android bundles
+// Inter, and web uses the local variable font when SF isn't available.
+const stack = (face: 'Text' | 'Display') => `-apple-system, BlinkMacSystemFont, "SF Pro ${face}", "Daymark Inter", system-ui, sans-serif`;
+const nativeFont = Platform.OS === 'android' ? 'Inter' : undefined;
 export const fonts = {
-  text: Platform.OS === 'web' ? stack('Text') : undefined,
-  display: Platform.OS === 'web' ? stack('Display') : undefined,
+  text: Platform.OS === 'web' ? stack('Text') : nativeFont,
+  display: Platform.OS === 'web' ? stack('Display') : nativeFont,
 } as const;
 
 // Apple's tracking is tuned for SF; other system fonts read better slightly tighter.
@@ -323,13 +323,13 @@ const track = (apple: number, other: number) => (ios ? apple : other);
 
 /** Apple type scale: Large Title, Title 1, Title 2, Headline, Body, Subheadline, Subheadline-semibold, Caption. */
 export const type = {
-  hero: { fontFamily: fonts.display, fontSize: 34, lineHeight: 41, fontWeight: '700', letterSpacing: track(0.37, -0.7) },
-  display: { fontFamily: fonts.display, fontSize: 28, lineHeight: 34, fontWeight: '700', letterSpacing: track(0.36, -0.5) },
-  title: { fontFamily: fonts.display, fontSize: 22, lineHeight: 28, fontWeight: '700', letterSpacing: track(0.35, -0.3) },
-  heading: { fontFamily: fonts.text, fontSize: 17, lineHeight: 22, fontWeight: '600', letterSpacing: track(-0.43, -0.2) },
-  body: { fontFamily: fonts.text, fontSize: ios ? 17 : 16, lineHeight: 22, fontWeight: '400', letterSpacing: track(-0.43, -0.1) },
-  bodySmall: { fontFamily: fonts.text, fontSize: 15, lineHeight: 20, fontWeight: '400', letterSpacing: track(-0.23, -0.05) },
-  label: { fontFamily: fonts.text, fontSize: 15, lineHeight: 20, fontWeight: '600', letterSpacing: track(-0.23, -0.1) },
+  hero: { fontFamily: fonts.display, fontSize: 34, lineHeight: 41, fontWeight: '700', letterSpacing: track(0.37, -1.05) },
+  display: { fontFamily: fonts.display, fontSize: 28, lineHeight: 34, fontWeight: '700', letterSpacing: track(0.36, -0.8) },
+  title: { fontFamily: fonts.display, fontSize: 22, lineHeight: 28, fontWeight: '700', letterSpacing: track(0.35, -0.5) },
+  heading: { fontFamily: fonts.text, fontSize: 17, lineHeight: 22, fontWeight: '600', letterSpacing: track(-0.43, -0.35) },
+  body: { fontFamily: fonts.text, fontSize: 17, lineHeight: 22, fontWeight: '400', letterSpacing: track(-0.43, -0.3) },
+  bodySmall: { fontFamily: fonts.text, fontSize: 15, lineHeight: 20, fontWeight: '400', letterSpacing: track(-0.23, -0.18) },
+  label: { fontFamily: fonts.text, fontSize: 15, lineHeight: 20, fontWeight: '600', letterSpacing: track(-0.23, -0.18) },
   caption: { fontFamily: fonts.text, fontSize: 12, lineHeight: 16, fontWeight: '500', letterSpacing: 0 },
 } as const;
 

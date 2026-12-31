@@ -1,13 +1,13 @@
 # Design system (Apple style)
 
-Daymark follows Apple's iOS 26 / macOS look: system fonts, grouped lists, Liquid Glass only on chrome, and soft spring motion. Every screen gets it from the shared kit in `src/components/ui/` and the tokens in `src/theme/tokens.ts`, so pages rarely style anything themselves.
+Daymark uses iOS-style typography, grouped lists, glass navigation and soft spring motion. Shared components live in `src/components/ui/` and design tokens in `src/theme/tokens.ts`.
 
 ## Foundations
 
 | | |
 |---|---|
 | **Color** | iOS system neutrals: grouped background `#F2F2F7` / `#000`, secondary surfaces `#FFF` / `#1C1C1E`, label grays. Each color theme only sets the tint. Theme ids stay stable (`profiles.color_theme`): Daymark (red), Graphite (`yy`), Blue (`ocean`), Green (`forest`), Indigo (`dusk`). Every palette passes WCAG AA, enforced by `theme.test.tsx`, which is why the tints are Apple's accessible variants (for example `#0066CC`, not `#007AFF`). |
-| **Type** | System fonts only: SF Pro on Apple devices, Segoe UI Variable on Windows, Roboto on Android. Nothing is downloaded. Apple's scale is Large Title 34, Title 1 28, Title 2 22, Headline 17, Body 17 (16 on non-Apple), Subheadline 15 and Caption 12. Tracking is Apple's on iOS and slightly tighter elsewhere. |
+| **Type** | iOS uses the system face (SF Pro). Android bundles [Inter](https://github.com/google/fonts/tree/main/ofl/inter) as one variable font. Web prefers the Apple system face and serves a local Latin Inter WOFF2 where needed. Both Inter files use the [SIL Open Font License](../public/assets/fonts/Inter-OFL.txt). The type scale uses 34, 28 and 22 for titles, 17 for headlines and body text, 15 for labels and 12 for captions. |
 | **Shape** | 8-pt grid. Radii are 12 (fields), 22 (cards), 32 (sheets) and capsules for buttons. Continuous ("squircle") corners on iOS. |
 | **Icons** | Lucide, tuned to read like SF Symbols: about 2 px strokes, heavier when selected, thin for empty states. |
 | **Motion** | iOS curve `cubic-bezier(0.32, 0.72, 0, 1)` and soft springs, on opacity and transform only. Everything respects "Reduce motion". |

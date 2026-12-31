@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FingerprintPattern, LockKeyhole, ShieldCheck } from 'lucide-react-native';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import { AppState, Keyboard, Modal, Platform, ScrollView, StyleSheet, View } from 'react-native';
@@ -30,19 +31,23 @@ function safe<T>(fn: () => T): T | null {
   }
 }
 
+type LockMode = 'manual' | 'automatic' | 'unlocked';
+
 /** Lock state with idle tracking. Web tabs share it (BroadcastChannel + localStorage); phones lock on resume. */
 function useLockState(userId: string, accessToken: string | undefined) {
-  const [locked, setLocked] = useState<boolean | null>(null);
+  const [mode, setMode] = useState<LockMode | null>(null);
   const [everUnlocked, setEverUnlocked] = useState(false);
   const [covered, setCovered] = useState(false);
   const api = useRef({ lock: () => {}, unlock: () => {}, active: () => {} });
-  const [fresh] = useState(() => Date.now() - signInTime(accessToken) < FRESH_SIGN_IN_MS);
+  const [signedInAt] = useState(() => signInTime(accessToken));
 
   useEffect(() => {
     let lockedNow = true;
     let lastActive = Date.now();
     let lastWrite = 0;
     const web = Platform.OS === 'web';
+    const fresh = Date.now() - signedInAt < FRESH_SIGN_IN_MS;
+    const manualKey = `daymark.applock.manual.${userId}`;
     const activeKey = `daymark.applock.active.${userId}`;
     const tabKey = 'daymark.applock.tab';
     const sharedKey = `daymark.applock.state.${userId}`;
@@ -58,11 +63,11 @@ function useLockState(userId: string, accessToken: string | undefined) {
         safe(() => localStorage.setItem(activeKey, String(lastActive)));
       }
     };
-    const apply = (l: boolean, broadcast: boolean) => {
-      lockedNow = l;
+    const apply = (next: LockMode, broadcast: boolean) => {
+      lockedNow = next !== 'unlocked';
       changedAt = Date.now();
-      setLocked(l);
-      if (l) {
+      setMode(next);
+      if (lockedNow) {
         if (web) {
           (document.activeElement as HTMLElement | null)?.blur?.();
           safe(() => sessionStorage.removeItem(tabKey));
@@ -75,8 +80,8 @@ function useLockState(userId: string, accessToken: string | undefined) {
       }
       if (broadcast && web) {
         // Messages to a paused background tab can be lost; the shared record lets it catch up.
-        safe(() => localStorage.setItem(sharedKey, JSON.stringify({ locked: l, at: changedAt })));
-        ch?.postMessage(l ? 'lock' : 'unlock');
+        safe(() => localStorage.setItem(sharedKey, JSON.stringify({ locked: lockedNow, at: changedAt })));
+        ch?.postMessage(lockedNow ? 'lock' : 'unlock');
       }
     };
     // Follow a lock/unlock made in another tab after this tab's own last change
@@ -84,31 +89,60 @@ function useLockState(userId: string, accessToken: string | undefined) {
     const reconcile = () => {
       const s = readShared();
       if (!s || s.at <= changedAt || s.locked === lockedNow || deciding) return;
-      if (s.locked) apply(true, false);
-      else if (!isIdle(readActive(), Date.now())) apply(false, false);
+      if (s.locked) apply('automatic', false);
+      else if (!isIdle(readActive(), Date.now())) apply('unlocked', false);
     };
-    api.current = { lock: () => apply(true, true), unlock: () => apply(false, true), active: markActive };
+    api.current = {
+      lock: () => {
+        apply('manual', true);
+        // Remember manual locks across a restart, even just after sign-in.
+        // Store only the session's sign-in timestamp, never a PIN or token.
+        if (!web) void AsyncStorage.setItem(manualKey, String(signedInAt)).catch(() => undefined);
+      },
+      unlock: () => {
+        apply('unlocked', true);
+        if (!web) void AsyncStorage.removeItem(manualKey).catch(() => undefined);
+      },
+      active: markActive,
+    };
 
     // Starting up: a fresh sign-in, a reload of an unlocked tab, or joining an
     // unlocked tab stays unlocked; anything else (reopening) locks.
     const idleAtStart = isIdle(readActive(), Date.now());
-    if (fresh) apply(false, false);
-    else if (web && !idleAtStart && safe(() => sessionStorage.getItem(tabKey)) === userId) apply(false, false);
+    const shared = web ? readShared() : null;
+    let disposed = false;
+    if (!web) {
+      void AsyncStorage.getItem(manualKey).then(
+        (stamp) => {
+          if (disposed || changedAt) return;
+          const manual = stamp === String(signedInAt);
+          apply(manual ? 'manual' : fresh ? 'unlocked' : 'automatic', false);
+        },
+        () => {
+          if (!disposed && !changedAt) apply('automatic', false);
+        },
+      );
+    } else if (shared?.locked && shared.at >= signedInAt) apply('automatic', false);
+    else if (fresh) apply('unlocked', false);
+    else if (!idleAtStart && safe(() => sessionStorage.getItem(tabKey)) === userId) apply('unlocked', false);
     else if (ch && !idleAtStart) {
       ch.postMessage('hello');
       deciding = setTimeout(() => {
         deciding = undefined;
-        apply(true, false);
+        apply('automatic', false);
       }, 400);
-    } else apply(true, false);
+    } else apply('automatic', false);
 
     if (ch) {
       ch.onmessage = (e: MessageEvent) => {
-        if (e.data === 'lock' && !lockedNow) apply(true, false);
-        else if (e.data === 'unlock' || (e.data === 'here' && deciding)) {
+        if (e.data === 'lock') {
           if (deciding) clearTimeout(deciding);
           deciding = undefined;
-          if (lockedNow) apply(false, false);
+          apply('automatic', false);
+        } else if (e.data === 'unlock' || (e.data === 'here' && deciding)) {
+          if (deciding) clearTimeout(deciding);
+          deciding = undefined;
+          if (lockedNow) apply('unlocked', false);
         } else if (e.data === 'hello' && !lockedNow) ch.postMessage('here');
       };
     }
@@ -116,7 +150,7 @@ function useLockState(userId: string, accessToken: string | undefined) {
     // Idle: compare timestamps (background tabs throttle timers, so never count ticks).
     const check = () => {
       if (web) reconcile();
-      if (!lockedNow && isIdle(readActive(), Date.now())) apply(true, true);
+      if (!lockedNow && isIdle(readActive(), Date.now())) apply('automatic', true);
     };
     const tick = setInterval(check, 15_000);
     const cleanups: (() => void)[] = [() => clearInterval(tick), () => ch?.close(), () => deciding && clearTimeout(deciding)];
@@ -142,7 +176,7 @@ function useLockState(userId: string, accessToken: string | undefined) {
           setCovered(false);
           const away = backgroundAt ? Date.now() - backgroundAt : 0;
           backgroundAt = 0;
-          if (!lockedNow && (away >= RESUME_GRACE_MS || isIdle(lastActive, Date.now()))) apply(true, false);
+          if (!lockedNow && (away >= RESUME_GRACE_MS || isIdle(lastActive, Date.now()))) apply('automatic', false);
         } else {
           // Hide content from the app switcher snapshot.
           setCovered(true);
@@ -151,11 +185,14 @@ function useLockState(userId: string, accessToken: string | undefined) {
       });
       cleanups.push(() => sub.remove());
     }
-    return () => cleanups.forEach((c) => c());
-  }, [userId, fresh]);
+    return () => {
+      disposed = true;
+      cleanups.forEach((c) => c());
+    };
+  }, [userId, signedInAt]);
 
   return {
-    locked,
+    mode,
     everUnlocked,
     covered,
     lock: useCallback(() => api.current.lock(), []),
@@ -172,7 +209,7 @@ export function AppLockGate({ account, children }: { account: Account; children:
   const invalidate = useInvalidateLock();
   const state = useLockState(account.userId, session?.access_token);
   const content = useRef<ComponentRef<typeof View>>(null);
-  const hidden = state.locked !== false;
+  const hidden = state.mode !== 'unlocked';
 
   useEffect(() => {
     // Web: keep keyboard focus and screen readers out of the hidden app.
@@ -180,7 +217,7 @@ export function AppLockGate({ account, children }: { account: Account; children:
     if (Platform.OS === 'web' && el) el.inert = hidden;
   }, [hidden, state.everUnlocked]);
 
-  if (status.isLoading || state.locked === null) return <LoadingState label="Checking app lock" />;
+  if (status.isLoading || state.mode === null) return <LoadingState label="Checking app lock" />;
   if (!status.data) {
     // Fail closed: without the lock status there is no way in.
     return (
@@ -205,14 +242,15 @@ export function AppLockGate({ account, children }: { account: Account; children:
   }
   if (s.reset_required) return <SignInAgain />;
 
-  const lockScreen = <LockScreen account={account} onUnlocked={state.unlock} />;
+  const lockScreen = <LockScreen account={account} onUnlocked={state.unlock} autoPrompt={state.mode === 'automatic'} />;
   return (
     <LockContext.Provider value={{ lockNow: state.lock }}>
       <View style={{ flex: 1 }} onTouchStart={state.markActive}>
         {state.everUnlocked ? (
           <View
             ref={content}
-            style={{ flex: 1 }}
+            style={{ flex: 1, opacity: hidden ? 0 : 1 }}
+            pointerEvents={hidden ? 'none' : 'auto'}
             aria-hidden={hidden}
             importantForAccessibility={hidden ? 'no-hide-descendants' : 'auto'}
             accessibilityElementsHidden={hidden}
@@ -226,7 +264,7 @@ export function AppLockGate({ account, children }: { account: Account; children:
           ) : null
         ) : (
           // A Modal opened last sits above any open sheet or dialog.
-          <Modal visible={hidden} animationType="fade" onRequestClose={() => undefined} statusBarTranslucent>
+          <Modal visible={hidden} animationType="none" onRequestClose={() => undefined} statusBarTranslucent>
             {lockScreen}
           </Modal>
         )}
@@ -260,7 +298,7 @@ function Frame({ children }: { children: ReactNode }) {
   );
 }
 
-function LockScreen({ account, onUnlocked }: { account: Account; onUnlocked: () => void }) {
+function LockScreen({ account, onUnlocked, autoPrompt }: { account: Account; onUnlocked: () => void; autoPrompt: boolean }) {
   const { colors } = useTheme();
   const { signOut } = useAuth();
   const invalidate = useInvalidateLock();
@@ -283,14 +321,14 @@ function LockScreen({ account, onUnlocked }: { account: Account; onUnlocked: () 
     }
   }, [onUnlocked]);
 
-  // Phones: offer the biometric prompt straight away (browsers need a click first).
+  // A manual lock should stay locked even if the phone is facing its owner.
   const prompted = useRef(false);
   useEffect(() => {
-    if (Platform.OS !== 'web' && bioHere && !prompted.current) {
+    if (autoPrompt && Platform.OS !== 'web' && bioHere && !prompted.current) {
       prompted.current = true;
       void tryBiometric();
     }
-  }, [bioHere, tryBiometric]);
+  }, [autoPrompt, bioHere, tryBiometric]);
 
   return (
     <Frame>

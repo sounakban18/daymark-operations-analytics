@@ -108,6 +108,7 @@ Use a dev project with three accounts: **Owner** (super admin), **Ana** (member 
   - [ ] A mismatched confirmation starts again
 - [ ] "Turn on Windows Hello" (or Touch ID / fingerprint) is offered where available; "Not now" skips it
 - [ ] Profile → Security → Lock now locks every open Daymark tab; unlocking one tab unlocks the others, including background tabs
+- [ ] Tap the Home padlock immediately after sign-in. The PIN keypad should appear without starting biometrics. Refresh or restart, try a wrong PIN, then enter the correct PIN to return to Home.
 - [ ] Locks after 10 minutes without use; reopening Daymark in a new window locks; reloading an unlocked tab doesn't
 - [ ] Five wrong PINs show a wait message; the right PIN works again after the wait; a Windows Hello unlock clears the wait
 - [ ] Forgot PIN signs you out; after signing in with the password, you're asked to "Create a new PIN"

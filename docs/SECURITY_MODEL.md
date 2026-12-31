@@ -142,7 +142,9 @@ Run `npm run test:db` against a migrated test database. [The SQL suite](../supab
 
 ## App lock (2026-10-28)
 
-Everyone must set a 4-digit PIN after signing in. Daymark then locks after 10 minutes without use and when reopened (web: a new tab with no unlocked Daymark tab open; phones: back from the background after 15 s, or a cold start). A sign-in in the last 2 minutes counts as unlocked.
+Everyone sets a four-digit PIN after signing in. Tap the padlock at the top of Home or choose Profile → Security → Lock now to hide the workspace immediately. Manual locking opens the PIN keypad and waits for a tap before offering biometric authentication on enrolled devices. Other open tabs in the same browser profile share lock state.
+
+Daymark also locks after 10 minutes without use, after 15 seconds in the background on phones, or when reopened without an unlocked tab. A fresh sign-in allows a two-minute startup grace period. A saved manual lock takes priority during that period. Native devices store the sign-in timestamp for a manual lock, and web uses the shared lock record. Neither record contains the PIN.
 
 **What it is (Level A).** A lock screen whose unlock is checked by the server. It protects an unattended, signed-in screen. It is **not** a second sign-in factor: RLS and the API don't depend on it. Someone with developer tools and access to an unlocked browser profile could still use the stored session directly. Stronger protection would need the database to require a recent unlock on every request (not built).
 
