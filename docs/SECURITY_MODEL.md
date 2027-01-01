@@ -142,7 +142,9 @@ Run `npm run test:db` against a migrated test database. [The SQL suite](../supab
 
 ## App lock (2026-10-28)
 
-Everyone sets a four-digit PIN after signing in. Tap the padlock at the top of Home or choose Profile → Security → Lock now to hide the workspace immediately. Manual locking opens the PIN keypad and waits for a tap before offering biometric authentication on enrolled devices. Other open tabs in the same browser profile share lock state.
+Everyone sets a four-digit PIN after signing in. Tap the padlock at the top of Home or choose Profile → Security → Lock now to hide the workspace immediately. Other open tabs in the same browser profile share lock state.
+
+On enrolled devices, biometric unlock comes first. Manually locking the app waits for an unlock action so face recognition cannot immediately undo the lock. Reopening a locked browser tab can start a single biometric prompt when the tab is visible and focused. Choose **Use PIN instead**, cancel the prompt or let it fail to open the keypad. The fingerprint key on the keypad retries biometrics. Devices without enrollment go straight to PIN entry.
 
 Daymark also locks after 10 minutes without use, after 15 seconds in the background on phones, or when reopened without an unlocked tab. A fresh sign-in allows a two-minute startup grace period. A saved manual lock takes priority during that period. Native devices store the sign-in timestamp for a manual lock, and web uses the shared lock record. Neither record contains the PIN.
 

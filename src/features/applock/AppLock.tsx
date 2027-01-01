@@ -242,7 +242,14 @@ export function AppLockGate({ account, children }: { account: Account; children:
   }
   if (s.reset_required) return <SignInAgain />;
 
-  const lockScreen = <LockScreen account={account} onUnlocked={state.unlock} autoPrompt={state.mode === 'automatic'} />;
+  // A fresh screen per lock clears the previous PIN choice and any pending prompt.
+  const lockScreen = hidden ? (
+    <LockScreen
+      account={account}
+      onUnlocked={state.unlock}
+      autoPrompt={state.mode === 'automatic' && (Platform.OS !== 'web' || !state.everUnlocked)}
+    />
+  ) : null;
   return (
     <LockContext.Provider value={{ lockNow: state.lock }}>
       <View style={{ flex: 1 }} onTouchStart={state.markActive}>
@@ -259,9 +266,7 @@ export function AppLockGate({ account, children }: { account: Account; children:
           </View>
         ) : null}
         {!state.everUnlocked ? (
-          hidden ? (
-            lockScreen
-          ) : null
+          lockScreen
         ) : (
           // A Modal opened last sits above any open sheet or dialog.
           <Modal visible={hidden} animationType="none" onRequestClose={() => undefined} statusBarTranslucent>
@@ -304,30 +309,75 @@ function LockScreen({ account, onUnlocked, autoPrompt }: { account: Account; onU
   const invalidate = useInvalidateLock();
   const [error, setError] = useState<string | null>(null);
   const [bioBusy, setBioBusy] = useState(false);
+  const [pinChosen, setPinChosen] = useState(false);
   const [forgot, setForgot] = useState(false);
   const bioHere = !!deviceIdHere(account.userId);
-  const label = biometricLabel();
+  const unlockLabel = `Unlock with ${biometricLabel().replace(/ unlock$/, '')}`;
+  const showPin = !bioHere || pinChosen;
   const name = account.profile?.display_name || account.email;
+  const attempt = useRef<AbortController | null>(null);
+  const interacted = useRef(false);
+
+  const choosePin = () => {
+    interacted.current = true;
+    attempt.current?.abort();
+    attempt.current = null;
+    setBioBusy(false);
+    setPinChosen(true);
+  };
 
   const tryBiometric = useCallback(async () => {
+    if (attempt.current) return;
+    const controller = new AbortController();
+    attempt.current = controller;
+    interacted.current = true;
     setError(null);
+    setPinChosen(false);
     setBioBusy(true);
     try {
-      if ((await unlockWithBiometric()) === 'ok') onUnlocked();
+      const result = await unlockWithBiometric(controller.signal);
+      if (controller.signal.aborted) return;
+      if (result === 'ok') onUnlocked();
+      else setPinChosen(true);
     } catch (e) {
+      if (controller.signal.aborted) return;
       setError(errorMessage(e));
+      setPinChosen(true);
     } finally {
-      setBioBusy(false);
+      if (attempt.current === controller) {
+        attempt.current = null;
+        setBioBusy(false);
+      }
     }
   }, [onUnlocked]);
 
-  // A manual lock should stay locked even if the phone is facing its owner.
-  const prompted = useRef(false);
+  // Never scan at the moment someone taps Lock. A returning web user can
+  // authenticate once the tab is visible, without prompting in other tabs.
   useEffect(() => {
-    if (autoPrompt && Platform.OS !== 'web' && bioHere && !prompted.current) {
-      prompted.current = true;
+    if (!bioHere) return;
+    const web = Platform.OS === 'web';
+    let returning = autoPrompt || (web && document.visibilityState === 'hidden');
+    const promptOnce = () => {
+      if (interacted.current) return;
+      if (web && document.visibilityState === 'hidden') returning = true;
+      if (!returning || (web && (document.visibilityState !== 'visible' || !document.hasFocus()))) return;
       void tryBiometric();
+    };
+    // Let the lock screen mount before asking the OS to present its prompt.
+    const timer = autoPrompt ? setTimeout(promptOnce, 0) : undefined;
+    if (web) {
+      document.addEventListener('visibilitychange', promptOnce);
+      window.addEventListener('focus', promptOnce);
     }
+    return () => {
+      clearTimeout(timer);
+      if (web) {
+        document.removeEventListener('visibilitychange', promptOnce);
+        window.removeEventListener('focus', promptOnce);
+      }
+      attempt.current?.abort();
+      attempt.current = null;
+    };
   }, [autoPrompt, bioHere, tryBiometric]);
 
   return (
@@ -340,35 +390,37 @@ function LockScreen({ account, onUnlocked, autoPrompt }: { account: Account; onU
             Daymark is locked
           </Txt>
         </View>
-        <Txt tone="muted" style={{ textAlign: 'center' }}>
-          {bioHere ? `Use ${label} or enter your PIN` : 'Enter your 4-digit PIN'}
-        </Txt>
+        {showPin ? <Txt tone="muted">Enter your 4-digit PIN</Txt> : null}
       </View>
-      {bioHere ? (
-        <Button label={`Unlock with ${label}`} icon={FingerprintPattern} loading={bioBusy} onPress={() => void tryBiometric()} />
-      ) : null}
-      <PinPad
-        error={error}
-        extra={bioHere ? { icon: FingerprintPattern, label: `Unlock with ${label}`, onPress: () => void tryBiometric() } : undefined}
-        onComplete={async (pin) => {
-          setError(null);
-          try {
-            const r = await verifyPin(pin);
-            if (r.ok) {
-              onUnlocked();
-              return true;
+      {showPin ? (
+        <PinPad
+          error={error}
+          extra={bioHere ? { icon: FingerprintPattern, label: unlockLabel, onPress: () => void tryBiometric() } : undefined}
+          onComplete={async (pin) => {
+            setError(null);
+            try {
+              const r = await verifyPin(pin);
+              if (r.ok) {
+                onUnlocked();
+                return true;
+              }
+              setError(pinMessage(r));
+              if (r.reason === 'reset_required') void invalidate();
+            } catch (e) {
+              setError(errorMessage(e));
             }
-            setError(pinMessage(r));
-            if (r.reason === 'reset_required') void invalidate();
-          } catch (e) {
-            setError(errorMessage(e));
-          }
-          return false;
-        }}
-      />
+            return false;
+          }}
+        />
+      ) : (
+        <View style={{ alignSelf: 'stretch', gap: space.sm }}>
+          <Button label={unlockLabel} icon={FingerprintPattern} loading={bioBusy} onPress={() => void tryBiometric()} />
+          <Button label="Use PIN instead" variant="secondary" onPress={choosePin} />
+        </View>
+      )}
       <View style={{ flexDirection: 'row', gap: space.sm, flexWrap: 'wrap', justifyContent: 'center' }}>
-        <Button label="Forgot PIN?" variant="ghost" size="sm" onPress={() => setForgot(true)} />
-        <Button label="Sign out" variant="ghost" size="sm" onPress={() => void signOut()} />
+        {showPin ? <Button label="Forgot PIN?" variant="ghost" size="sm" onPress={() => setForgot(true)} /> : null}
+        <Button label="Sign out" variant="ghost" size="sm" disabled={bioBusy} onPress={() => void signOut()} />
       </View>
       <ConfirmDialog
         visible={forgot}

@@ -55,8 +55,9 @@ export async function disableHere(userId: string, _deviceId: string | null): Pro
   await SecureStore.deleteItemAsync(localKey(userId));
 }
 
-export async function unlockWithBiometric(): Promise<'ok' | 'cancelled'> {
+export async function unlockWithBiometric(signal?: AbortSignal): Promise<'ok' | 'cancelled'> {
   const r = await prompt('Unlock Daymark');
+  if (signal?.aborted) return 'cancelled';
   if (r.success) return 'ok';
   if (r.error === 'lockout') throw new UserFacingError(`${biometricLabel()} is locked after too many tries. Use your PIN.`);
   if (r.error === 'not_enrolled' || r.error === 'not_available' || r.error === 'passcode_not_set') {

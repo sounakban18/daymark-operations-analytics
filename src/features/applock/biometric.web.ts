@@ -126,13 +126,15 @@ export async function disableHere(userId: string, deviceId: string | null): Prom
 }
 
 /** 'ok' after the server verified a fresh signed challenge; 'cancelled' when the person dismissed the prompt. */
-export async function unlockWithBiometric(): Promise<'ok' | 'cancelled'> {
+export async function unlockWithBiometric(signal?: AbortSignal): Promise<'ok' | 'cancelled'> {
   const start = await callLockFunction<{ options: RequestJSON; challengeId: string }>({ action: 'unlock-options' });
+  if (signal?.aborted) return 'cancelled';
   if (start.reason === 'reset_required') throw new UserFacingError('Too many wrong PINs. Sign in with your password to continue.');
   const o = start.options;
   let cred: PublicKeyCredential | null;
   try {
     cred = (await navigator.credentials.get({
+      signal,
       publicKey: {
         ...o,
         challenge: fromBase64Url(o.challenge),
@@ -143,7 +145,7 @@ export async function unlockWithBiometric(): Promise<'ok' | 'cancelled'> {
     if (isCancel(e)) return 'cancelled';
     throw e;
   }
-  if (!cred) return 'cancelled';
+  if (!cred || signal?.aborted) return 'cancelled';
   const r = cred.response as AuthenticatorAssertionResponse;
   const done = await callLockFunction<{ ok: boolean }>({
     action: 'unlock-verify',
